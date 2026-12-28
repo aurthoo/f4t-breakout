@@ -1,6 +1,6 @@
-# Free4Talk External App Integration for Ant Jump
+# Free4Talk External App Integration for Breakout
 
-This document explains the Free4Talk External App integration for the Ant Jump game.
+This document explains the Free4Talk External App integration for the Breakout game.
 Based on the Free4Talk External App Integration Protocol.
 
 ## Before You Start
@@ -19,7 +19,7 @@ Based on the Free4Talk External App Integration Protocol.
 - Three display modes: `NORMAL`, `MINIMIZED`, and custom
 - Two protocols for messages: `TCP` (reliable) and `UDP` (best-effort)
 
-### Supported Features in Ant Jump
+### Supported Features in Breakout
 
 - ✅ Send and receive messages between participants
 - ✅ Display participant names and avatars via iframes
@@ -39,7 +39,7 @@ Based on the Free4Talk External App Integration Protocol.
 ### 1. Initialize Free4Talk
 
 ```javascript
-// In public/assets/main.js (already implemented)
+// In App.tsx (already implemented)
 const free4Talk = window.Free4Talk();
 // After setting up event listeners:
 free4Talk.sendReady();
@@ -71,135 +71,50 @@ The following CustomEvents are dispatched on `window`:
 #### Send a Message
 
 ```javascript
-// Using the antFree4Talk API (included in main.js)
-window.antFree4Talk.sendMessage("participant-id", "Hello!");
-// Or directly:
+const free4Talk = window.Free4Talk();
 free4Talk.sendMessage("participant-id", "Hello!");
 ```
 
-#### Send TCP Message
+#### Send TCP Message (Reliable)
 
 ```javascript
-window.antFree4Talk.sendTcpMessage("participant-id", "Important data");
+free4Talk.sendTcpMessage("participant-id", "Important data");
 ```
 
-#### Send UDP Message
+#### Send UDP Message (Best-Effort, Real-Time)
 
 ```javascript
-window.antFree4Talk.sendUdpMessage("participant-id", "Real-time data");
+free4Talk.sendUdpMessage("participant-id", "Real-time data");
 ```
 
-### 5. Display Participant Profiles
+### 5. Participant Profiles
 
-#### Render Name iframe
-
-```javascript
-const iframe = window.antFree4Talk.renderName("participant-id", {
-  fontSize: "14px",
-  color: "#ffffff",
-});
-document.body.appendChild(iframe);
-```
-
-#### Render Avatar iframe
-
-```javascript
-const iframe = window.antFree4Talk.renderAvatar("participant-id", {
-  width: "48px",
-  height: "48px",
-});
-document.body.appendChild(iframe);
-```
+This app does not render name/avatar iframes; the Free4Talk host renders participant profiles. Participant info is received through the `free4talk:me` and `free4talk:participant-list` events.
 
 ### 6. Display Mode Handling
 
-When `DISPLAY_MODE` is `MINIMIZED`, your app **must mute all audio output**:
-
-```javascript
-window.addEventListener("free4talk:display-mode", (event) => {
-  const displayMode = event.detail.data;
-  if (displayMode === "MINIMIZED") {
-    // Mute the game audio
-    if (window.toggleMuted) {
-      window.toggleMuted();
-    }
-  } else if (displayMode === "NORMAL") {
-    // Unmute the game audio
-    if (window.toggleMuted) {
-      window.toggleMuted();
-    }
-  }
-});
-```
+When `DISPLAY_MODE` is `MINIMIZED`, your app **must mute all audio output**. Breakout keeps the mute state in its Zustand store and calls `setMuted(true)` from an effect on `free4talk:display-mode`; it does not auto-unmute when returning to `NORMAL`, so an explicit mute is respected.
 
 ## Project Structure
 
 ```
-f4t-ant-jump/
+f4t-breakout/
 ├── src/
-│   ├── App.tsx          # Root component rendering Game canvas
-│   ├── main.tsx         # React root rendering
-│   ├── components/Game.tsx  # Main game logic
+│   ├── App.tsx                # Root component rendering Game canvas
+│   ├── main.tsx               # React root rendering
+│   ├── components/Game.tsx    # Breakout game logic and canvas
 │   ├── store/free4talkStore.ts # Free4Talk participant and room state
 │   ├── store/gameStore.ts     # Zustand store (best score, mute state)
-│   ├── utils/game.ts    # Game constants, types, physics
-│   └── assets/          # Internal source files
-│       ├── free4talk.js # Free4Talk API library
-│       └── main.js      # Main integration file
-├── public/
-│   ├── assets/
-│   │   ├── free4talk.js # Vite-served Free4Talk library
-│   │   └── main.js      # Vite-served main integration
-│   ├── index.html       # HTML entry point
-│   └── favicon.svg
-└── vite.config.ts       # Vite configuration
+│   └── utils/breakout.ts      # Game constants, types, physics
+└── vite.config.ts
 ```
 
-## Files Modified for Free4Talk
+## Free4Talk library in this app
 
-### `index.html`
-
-- Added `<script src="/assets/free4talk.js"></script>`
-- Added `<script src="/assets/main.js"></script>`
-
-### `src/assets/free4talk.js`
-
-Core Free4Talk integration library handling:
-
-- `window.Free4Talk()` initialization
-- Message posting to `window.parent`
-- Event listener for incoming messages
-- Dispatches CustomEvents for app consumption
-
-### `src/assets/main.js`
-
-Main application integration:
-
-- `MAIN_STATE` management (`me`, `participantList`, `displayMode`)
-- All Free4Talk event handlers
-- Auto-mute when display mode changes to MINIMIZED
-- Exported `window.antFree4Talk` API
-
-### `public/assets/` (copies)
-
-Vite public directory copies for direct serving.
-
-## window.antFree4Talk API
-
-Export functions available from `main.js`:
-
-| Function                      | Description                                   |
-| ----------------------------- | --------------------------------------------- |
-| `getMyId()`                   | Returns current participant ID                |
-| `getMyRole()`                 | Returns current role (`'OWNER'` or `'GUEST'`) |
-| `getParticipantList()`        | Returns array of participant objects          |
-| `getDisplayMode()`            | Returns `'NORMAL'` or `'MINIMIZED'`           |
-| `sendMessage(to, message)`    | Send a message to a participant               |
-| `sendTcpMessage(to, message)` | Send TCP-reliable message                     |
-| `sendUdpMessage(to, message)` | Send UDP-best-effort message                  |
-| `renderName(id, styles)`      | Create participant name iframe                |
-| `renderAvatar(id, styles)`    | Create participant avatar iframe              |
-| `toggleMuted()`               | Toggle game audio mute                        |
+- `index.html` loads the client with `<script src="/free4talk.js"></script>`
+- `public/free4talk.js` provides `window.Free4Talk()` and dispatches the `free4talk:*` CustomEvents
+- `App.tsx` registers those listeners, calls `sendReady()`, and syncs the local best score into the Free4Talk store
+- There is no separate `main.js` or `window.antFree4Talk` wrapper in this app
 
 ## Testing Locally
 
@@ -255,8 +170,8 @@ Send email to: `free4talk.help@gmail.com`
 ```
 Subject: Request to Publish an External App on Free4Talk
 
-App Name: Ant Jump
-App Description: A React-based arcade game where an ant climbs platforms.
+App Name: Breakout
+App Description: A React-based brick breaker where a paddle smashes bricks through endless levels.
 GitHub Username: your-username
 GitHub Repository: your-repo
 App Path: /

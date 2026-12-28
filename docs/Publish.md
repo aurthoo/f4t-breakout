@@ -1,4 +1,4 @@
-# How to Publish App - Ant Jump Free4Talk External App
+# How to Publish App - Breakout Free4Talk External App
 
 This document explains the hosting requirements and how to submit your app for publication.
 
@@ -22,13 +22,12 @@ These files must be present in your GitHub repository:
       name="viewport"
       content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <title>Ant Jump</title>
+    <title>Breakout</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦗</text></svg>"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧱</text></svg>"
     />
-    <script src="/assets/free4talk.js"></script>
-    <script src="/assets/main.js"></script>
+    <script src="/free4talk.js"></script>
   </head>
   <body>
     <div id="root"></div>
@@ -65,15 +64,15 @@ your-repo/
 ├── index.html          # Required - app entry point
 ├── icon.png            # Required - 48x48 PNG icon
 ├── public/
-│   ├── assets/
-│   │   ├── free4talk.js
-│   │   └── main.js
-│   └── favicon.svg
+│   ├── free4talk.js
+│   └── icon.png
 ├── src/
 │   ├── App.tsx
 │   ├── main.tsx
-│   ├── components/
-│   └── utils/
+│   ├── components/Game.tsx
+│   ├── store/
+│   └── utils/breakout.ts
+├── tests/
 ├── vite.config.ts
 ├── eslint.config.js
 ├── tsconfig.json
@@ -89,8 +88,8 @@ Send email to: **free4talk.help@gmail.com**
 ```
 Subject: Request to Publish an External App on Free4Talk
 
-App Name: Ant Jump
-App Description: A React-based arcade game where an ant climbs platforms.
+App Name: Breakout
+App Description: A React-based brick breaker where a paddle smashes bricks through endless levels.
 GitHub Username: your-username
 GitHub Repository: your-repo
 App Path: /
@@ -102,7 +101,7 @@ Contact Email: developer@example.com
 - **App Name**: Display name for your app
 - **App Description**: Brief description of your app (max 200 characters)
 - **GitHub Username**: Your GitHub username
-- **GitHub Repository**: Repository name (e.g., `ant-jump`)
+- **GitHub Repository**: Repository name (e.g., `breakout`)
 - **App Path**: Path within repo where `index.html` lives (usually `/`)
 - **Contact Email**: Your developer contact email
 

@@ -1,4 +1,4 @@
-# Integration Protocol - Ant Jump Free4Talk App
+# Integration Protocol - Breakout Free4Talk App
 
 This document explains how External Apps communicate with Free4Talk using postMessage, handle participants, and render participant profiles.
 
@@ -54,17 +54,10 @@ window.addEventListener("free4talk:participant-list", (event) => {
 window.addEventListener("free4talk:display-mode", (event) => {
   const { from, data: displayMode } = event.detail;
   console.info("FROM", from, "display-mode", displayMode);
-  // Handle auto-mute when minimized
+  // Handle auto-mute when minimized. Breakout stores mute state in Zustand
+  // and does not auto-unmute when returning to NORMAL.
   if (displayMode === "MINIMIZED") {
-    // Mute the game audio
-    if (window.toggleMuted) {
-      window.toggleMuted();
-    }
-  } else if (displayMode === "NORMAL") {
-    // Unmute the game audio
-    if (window.toggleMuted) {
-      window.toggleMuted();
-    }
+    useGameStore.getState().setMuted(true);
   }
 });
 
@@ -86,8 +79,8 @@ window.addEventListener("free4talk:message", (event) => {
 ### Send a Message
 
 ```javascript
-// Using the antFree4Talk API (included in main.js)
-window.antFree4Talk.sendMessage("participant-id", "Hello!");
+// Using the Free4Talk client
+free4Talk.sendMessage("participant-id", "Hello!");
 // Or directly:
 free4Talk.sendMessage("participant-id", "Hello!");
 ```
@@ -95,57 +88,22 @@ free4Talk.sendMessage("participant-id", "Hello!");
 ### Send TCP Message (Reliable)
 
 ```javascript
-window.antFree4Talk.sendTcpMessage("participant-id", "Important data");
+free4Talk.sendTcpMessage("participant-id", "Important data");
 ```
 
 ### Send UDP Message (Best-Effort, Real-Time)
 
 ```javascript
-window.antFree4Talk.sendUdpMessage("participant-id", "Real-time data");
+free4Talk.sendUdpMessage("participant-id", "Real-time data");
 ```
 
-## 5. Display Participant Profiles
+## 5. Participant Profiles
 
-### Render Name Iframe
-
-```javascript
-const iframe = window.antFree4Talk.renderName("participant-id", {
-  fontSize: "14px",
-  color: "#ffffff",
-});
-document.body.appendChild(iframe);
-```
-
-### Render Avatar Iframe
-
-```javascript
-const iframe = window.antFree4Talk.renderAvatar("participant-id", {
-  width: "48px",
-  height: "48px",
-});
-document.body.appendChild(iframe);
-```
+This app does not render name/avatar iframes; the Free4Talk host renders participant profiles. Participant info is received through the `free4talk:me` and `free4talk:participant-list` events.
 
 ## 6. Display Mode Handling
 
-When `DISPLAY_MODE` is `MINIMIZED`, your app **must mute all audio output**:
-
-```javascript
-window.addEventListener("free4talk:display-mode", (event) => {
-  const displayMode = event.detail.data;
-  if (displayMode === "MINIMIZED") {
-    // Mute the game audio
-    if (window.toggleMuted) {
-      window.toggleMuted();
-    }
-  } else if (displayMode === "NORMAL") {
-    // Unmute the game audio
-    if (window.toggleMuted) {
-      window.toggleMuted();
-    }
-  }
-});
-```
+When `DISPLAY_MODE` is `MINIMIZED`, the app must be silent. Breakout stores the mode in `useFree4TalkStore` and mutes its game audio in `App.tsx`; it does not auto-unmute when returning to `NORMAL` so an explicit mute is respected.
 
 ## 7. Full Integration Example
 
@@ -170,9 +128,7 @@ function Free4TalkIntegration() {
     const onDisplayMode = (event) => {
       const { from, data: displayMode } = event.detail;
       if (displayMode === "MINIMIZED") {
-        if (window.toggleMuted) window.toggleMuted();
-      } else if (displayMode === "NORMAL") {
-        if (window.toggleMuted) window.toggleMuted();
+        useGameStore.getState().setMuted(true);
       }
     };
 
@@ -217,22 +173,16 @@ function Free4TalkIntegration() {
 export default Free4TalkIntegration;
 ```
 
-## 8. window.antFree4Talk API
+## 8. Free4Talk Client API
 
-Export functions available from `src/assets/main.js`:
+The app uses the `window.Free4Talk()` client directly (`public/free4talk.js`):
 
-| Function                      | Description                                   |
-| ----------------------------- | --------------------------------------------- |
-| `getMyId()`                   | Returns current participant ID                |
-| `getMyRole()`                 | Returns current role (`'OWNER'` or `'GUEST'`) |
-| `getParticipantList()`        | Returns array of participant objects          |
-| `getDisplayMode()`            | Returns `'NORMAL'` or `'MINIMIZED'`           |
-| `sendMessage(to, message)`    | Send a message to a participant               |
-| `sendTcpMessage(to, message)` | Send TCP-reliable message                     |
-| `sendUdpMessage(to, message)` | Send UDP-best-effort message                  |
-| `renderName(id, styles)`      | Create participant name iframe                |
-| `renderAvatar(id, styles)`    | Create participant avatar iframe              |
-| `toggleMuted()`               | Toggle game audio mute                        |
+| Function                     | Description                            |
+| ---------------------------- | -------------------------------------- |
+| `sendReady()`                | Send the initialization ready signal   |
+| `sendMessage(to, data)`      | Send a message to a participant        |
+| `sendTcpMessage(to, data)`   | Send a TCP-reliable message            |
+| `sendUdpMessage(to, data)`   | Send a UDP-best-effort message         |
 
 ## 9. Message Protocol Details
 
@@ -251,10 +201,10 @@ Export functions available from `src/assets/main.js`:
 
 ```javascript
 // TCP (reliable)
-window.antFree4Talk.sendTcpMessage("participant-id", "Important data");
+free4Talk.sendTcpMessage("participant-id", "Important data");
 
 // UDP (best-effort, real-time)
-window.antFree4Talk.sendUdpMessage("participant-id", "Real-time data");
+free4Talk.sendUdpMessage("participant-id", "Real-time data");
 
 // Direct API
 free4Talk.sendMessage("participant-id", "Hello!", { protocol: "TCP" });

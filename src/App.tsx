@@ -12,12 +12,20 @@ type Free4TalkEvent<T> = CustomEvent<{ from: string; data: T }>;
 
 function App() {
   const free4TalkRef = useRef<ReturnType<typeof window.Free4Talk> | null>(null);
-  const { best: gameBest } = useGameStore((s) => s);
+  const best = useGameStore((state) => state.best);
+  const displayMode = useFree4TalkStore((state) => state.displayMode);
 
   useEffect(() => {
     // Sync game best score to Free4Talk store
-    useFree4TalkStore.getState().setMyBestHeight(gameBest);
-  }, [gameBest]);
+    useFree4TalkStore.getState().setMyBestScore(best);
+  }, [best]);
+
+  useEffect(() => {
+    // The app must be silent while the room window is minimized.
+    if (displayMode === "MINIMIZED") {
+      useGameStore.getState().setMuted(true);
+    }
+  }, [displayMode]);
 
   useEffect(() => {
     // Free4Talk integration
