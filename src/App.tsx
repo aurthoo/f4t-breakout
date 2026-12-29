@@ -14,6 +14,8 @@ function App() {
   const free4TalkRef = useRef<ReturnType<typeof window.Free4Talk> | null>(null);
   const best = useGameStore((state) => state.best);
   const displayMode = useFree4TalkStore((state) => state.displayMode);
+  const gamePhase = useFree4TalkStore((state) => state.gamePhase);
+  const readyPlayers = useFree4TalkStore((state) => state.readyPlayers);
 
   useEffect(() => {
     // Sync game best score to Free4Talk store
@@ -75,6 +77,11 @@ function App() {
     const onMessage = (event: Event) => {
       const { from, data: message } = (event as Free4TalkEvent<string>).detail;
       console.info("MESSAGE from", from, ":", message);
+      // Handle multiplayer game state messages
+      if (message.startsWith("game-state:")) {
+        // TODO: deserialize and sync game state
+        console.info("Received game state sync from", from);
+      }
     };
 
     window.addEventListener("free4talk:me", onMe);
@@ -94,12 +101,47 @@ function App() {
     };
   }, []);
 
+  // If in lobby phase, show lobby; otherwise show game
+  if (gamePhase === "lobby") {
+    const participantList = useFree4TalkStore((state) => state.participantList);
+    const me = useFree4TalkStore((state) => state.me);
+
+    return (
+      <div className="wrap">
+        <h2>Breakout Multiplayer Lobby</h2>
+        <p>Participants in the room:</p>
+        <ul>
+          {participantList.map((p) => (
+            <li key={p.id} style={{ marginBottom: "8px" }}>
+              {p.id}: {p.role}
+            </li>
+          ))}
+        </ul>
+        {me?.role === "OWNER" && (
+          <div>
+            {readyPlayers.size > 0 && (
+              <p>Players ready: {readyPlayers.size}</p>
+            )}
+            <button
+              onClick={() => useFree4TalkStore.getState().setGamePhase("playing")}
+              disabled={readyPlayers.size < 2}
+            >
+              START GAME ({readyPlayers.size} players)
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <>
       <main>
         <Game />
       </main>
-      <div className="footer">Made by Aurtho · v1.0.0</div>
+      <div className="footer">
+        Made by Aurtho · v1.0.0
+      </div>
     </>
   );
 }

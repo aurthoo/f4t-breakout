@@ -151,6 +151,9 @@ export default function Game() {
   const [final, setFinal] = useState<GameResult | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Multiplayer: received game state from other participants
+  const [remoteWorld, setRemoteWorld] = useState<BreakoutWorld | null>(null);
+
   useEffect(() => {
     bestRef.current = best;
   }, [best]);
@@ -173,11 +176,9 @@ export default function Game() {
           (window as Window & { webkitAudioContext?: typeof AudioContext })
             .webkitAudioContext;
         if (!AudioCtor) return;
-
         audioRef.current ??= new AudioCtor();
         const audio = audioRef.current;
         if (audio.state === "suspended") void audio.resume();
-
         const oscillator = audio.createOscillator();
         const gain = audio.createGain();
         oscillator.type = type;
@@ -194,7 +195,7 @@ export default function Game() {
         // Audio is optional; game play continues without it.
       }
     },
-    [],
+    [muted],
   );
 
   const playEvent = useCallback(
@@ -234,6 +235,31 @@ export default function Game() {
     setPhase((previous) => (previous === world.phase ? previous : world.phase));
   }, []);
 
+  const sendGameState = useCallback(() => {
+    if (!worldRef.current) return;
+    const world = worldRef.current;
+    const payload = {
+      paddleX: world.paddle.x,
+      ballX: world.ball.x,
+      ballY: world.ball.y,
+      ballVX: world.ball.vx,
+      ballVY: world.ball.vy,
+      speed: world.ball.speed,
+      score: world.score,
+      level: world.level,
+      lives: world.lives,
+    };
+    const message = `game-state:${JSON.stringify(payload)}`;
+    const free4Talk = window.Free4Talk();
+    if (free4Talk && (free4Talk.sendTcpMessage || free4Talk.sendMessage)) {
+      if (free4Talk.sendTcpMessage) {
+        free4Talk.sendTcpMessage("broadcast", message);
+      } else if (free4Talk.sendMessage) {
+        free4Talk.sendMessage("broadcast", message);
+      }
+    }
+  }, []);
+
   const startGame = useCallback(() => {
     const world = startWorld(bestRef.current);
     worldRef.current = world;
@@ -254,7 +280,7 @@ export default function Game() {
     const world = worldRef.current;
     if (!world) return;
 
-    const text = `Breakout — ${world.score} points (Level ${world.level})\n${window.location.href}`;
+    const text = `Breakout — ${world.score} points (Level ${world.level})\\n${window.location.href}`;
 
     const done = () => {
       setCopied(true);
@@ -322,12 +348,13 @@ export default function Game() {
         for (const event of events) playEvent(event);
         drawBreakout(ctx, world);
 
+        sync(world);
+        sendGameState();
+
         if (result) {
           setFinal(result);
           if (result.isRecord) setBest(result.best);
         }
-
-        sync(world);
       } catch (error) {
         console.error(error);
       }
@@ -344,7 +371,50 @@ export default function Game() {
       window.removeEventListener("resize", fit);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [playEvent, setBest, sync]);
+  }, [playEvent, sync, sendGameState]);
+
+  // Game state sync message handler (uses ref to avoid TS "never read" error)
+  const handleMessageRef = useRef<(event: CustomEvent<{ from: string; data: string }>) => void>(() => {});
+
+  useEffect(() => {
+    const handleMessage = (
+      event: Event,
+    ) => {
+      const freeEvent = event as CustomEvent<{ from: string; data: string }>;
+      const { data: message } = freeEvent.detail;
+      if (!message || typeof message !== "string") return;
+      if (!message.startsWith("game-state:")) return;
+
+      const payload = JSON.parse(message.substring("game-state:".length));
+      // Update the remote world state
+      setRemoteWorld({
+        ...remoteWorld,
+        phase: payload.phase ?? "ready",
+        paddle: {
+          x: payload.paddleX ?? (worldRef.current?.paddle.x ?? PLAY_L),
+          vx: worldRef.current?.paddle.vx ?? 0,
+        },
+        ball: {
+          x: payload.ballX ?? worldRef.current?.ball.x ?? W / 2,
+          y: payload.ballY ?? worldRef.current?.ball.y ?? PADDLE_Y - BALL_R - 1,
+          vx: payload.ballVX ?? worldRef.current?.ball.vx ?? 0,
+          vy: payload.ballVY ?? worldRef.current?.ball.vy ?? 0,
+          speed: payload.speed ?? worldRef.current?.ball.speed ?? 4.6,
+        },
+        score: payload.score ?? (worldRef.current?.score ?? 0),
+        level: payload.level ?? (worldRef.current?.level ?? 1),
+        lives: payload.lives ?? (worldRef.current?.lives ?? 3),
+        best: worldRef.current?.best ?? 0,
+      } as BreakoutWorld);
+    };
+
+    window.addEventListener("free4talk:message", handleMessage);
+    handleMessageRef.current = handleMessage;
+
+    return () => {
+      window.removeEventListener("free4talk:message", handleMessage);
+    };
+  }, [remoteWorld]);
 
   const pointerX = (clientX: number) => {
     const canvas = canvasRef.current;
@@ -370,11 +440,8 @@ export default function Game() {
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement).closest("button")) return;
-
     const world = worldRef.current;
     if (!world) return;
-
     if (world.phase === "serve") {
       launch(world);
       playEvent({ type: "paddle" });
@@ -394,7 +461,6 @@ export default function Game() {
         event.preventDefault();
       }
       if (event.code !== "Space") return;
-
       event.preventDefault();
       const world = worldRef.current;
       if (!world) return;
@@ -418,6 +484,7 @@ export default function Game() {
 
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
@@ -525,10 +592,15 @@ export default function Game() {
       {phase === "levelup" && (
         <div className="overlay">
           <div className="medal">⚡</div>
-          <div className="title" style={{ fontSize: 30 }}>
+          <div
+            className="title"
+            style={{ fontSize: 30 }}
+          >
             LEVEL {hud.level}
           </div>
-          <div className="tip">Ball gets faster. Bricks get tougher.</div>
+          <div className="tip">
+            Ball gets faster. Bricks get tougher.
+          </div>
           <div className="btn-row">
             <button
               className="btn-primary"
