@@ -102,10 +102,9 @@ function App() {
   }, []);
 
   // If in lobby phase, show lobby; otherwise show game
+  const participantList = useFree4TalkStore((state) => state.participantList);
+  const me = useFree4TalkStore((state) => state.me);
   if (gamePhase === "lobby") {
-    const participantList = useFree4TalkStore((state) => state.participantList);
-    const me = useFree4TalkStore((state) => state.me);
-
     return (
       <div className="wrap">
         <h2>Breakout Multiplayer Lobby</h2>
@@ -119,11 +118,11 @@ function App() {
         </ul>
         {me?.role === "OWNER" && (
           <div>
-            {readyPlayers.size > 0 && (
-              <p>Players ready: {readyPlayers.size}</p>
-            )}
+            {readyPlayers.size > 0 && <p>Players ready: {readyPlayers.size}</p>}
             <button
-              onClick={() => useFree4TalkStore.getState().setGamePhase("playing")}
+              onClick={() =>
+                useFree4TalkStore.getState().setGamePhase("playing")
+              }
               disabled={readyPlayers.size < 2}
             >
               START GAME ({readyPlayers.size} players)
@@ -139,9 +138,7 @@ function App() {
       <main>
         <Game />
       </main>
-      <div className="footer">
-        Made by Aurtho · v1.0.0
-      </div>
+      <div className="footer">Made by Aurtho · v1.1.0</div>
     </>
   );
 }
