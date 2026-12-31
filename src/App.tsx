@@ -110,11 +110,23 @@ function App() {
         <h2>Breakout Multiplayer Lobby</h2>
         <p>Participants in the room:</p>
         <ul>
-          {participantList.map((p) => (
-            <li key={p.id} style={{ marginBottom: "8px" }}>
-              {p.id}: {p.role}
-            </li>
-          ))}
+            {participantList.map((p) => (
+              <li key={p.id} style={{ marginBottom: "8px" }}>
+                <iframe
+                  src={`https://www.free4talk.com/external-app-client.html?type=avatar&id=${p.id}`}
+                  sandbox="allow-scripts allow-same-origin"
+                  style={{ border: "none", background: "transparent", width: "24px", height: "24px", verticalAlign: "middle" }}
+                  title="avatar"
+                />
+                <iframe
+                  src={`https://www.free4talk.com/external-app-client.html?type=name&id=${p.id}`}
+                  sandbox="allow-scripts allow-same-origin"
+                  style={{ border: "none", background: "transparent", verticalAlign: "middle", marginLeft: "8px" }}
+                  title="name"
+                />
+                {" "}({p.role})
+              </li>
+            ))}
         </ul>
         {me?.role === "OWNER" && (
           <div>
