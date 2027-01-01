@@ -5,11 +5,16 @@
   gap: clamp(10px, 2.5vmin, 16px);
   padding: clamp(16px, 4vmin, 24px);
   border-radius: 20px;
-  background: linear-gradient(160deg, rgba(29, 42, 68, 0.96), rgba(40, 58, 82, 0.96));
+  background: linear-gradient(
+    160deg,
+    rgba(29, 42, 68, 0.96),
+    rgba(40, 58, 82, 0.96)
+  );
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
   color: #fff;
   user-select: none;
+  margin: 0 auto;
 }
 
 .lobby-head {
@@ -310,7 +315,10 @@
   background: linear-gradient(180deg, #ffb347, #ff9f1c);
   box-shadow: 0 5px 0 #c47a0e;
   cursor: pointer;
-  transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease,
+    opacity 0.12s ease;
 }
 
 .btn-start:disabled {
@@ -343,7 +351,9 @@
   font-size: 14px;
   font-weight: 800;
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
 }
 
 .btn-ready.is-ready {
