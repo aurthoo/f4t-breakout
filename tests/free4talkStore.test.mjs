@@ -11,6 +11,10 @@ beforeEach(() => {
   store.setState({
     me: null,
     participantList: [],
+    readyPlayers: new Set(),
+    roomPhase: "lobby",
+    epoch: 1,
+    hostMissing: false,
     displayMode: null,
     isReady: false,
   });
@@ -51,4 +55,29 @@ test("marks Free4Talk ready", () => {
   store.getState().setReady(true);
 
   assert.equal(store.getState().isReady, true);
+});
+
+test("toggles ready state per player", () => {
+  store.getState().setPlayerReady("p1", true);
+  assert.deepEqual([...store.getState().readyPlayers], ["p1"]);
+
+  store.getState().setPlayerReady("p1", false);
+  assert.deepEqual([...store.getState().readyPlayers], []);
+
+  store.getState().setPlayerReady("p2", true);
+  store.getState().setPlayerReady("p1", true);
+  assert.deepEqual([...store.getState().readyPlayers].sort(), ["p1", "p2"]);
+});
+
+test("tracks room phase, epoch and host presence", () => {
+  store.getState().setRoomPhase("playing");
+  store.getState().setEpoch(7);
+  store.getState().setHostMissing(true);
+
+  assert.equal(store.getState().roomPhase, "playing");
+  assert.equal(store.getState().epoch, 7);
+  assert.equal(store.getState().hostMissing, true);
+
+  store.getState().clearReadyPlayers();
+  assert.equal(store.getState().readyPlayers.size, 0);
 });

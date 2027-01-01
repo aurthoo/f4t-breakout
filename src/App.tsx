@@ -1,88 +1,330 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import "./App.css";
-import Game from "./components/Game";
+import "./Lobby.css";
+import Game, { type GameAction, type GameHandle } from "./components/Game";
+import { Lobby } from "./components/Lobby";
 import {
   useFree4TalkStore,
   type Free4TalkDisplayMode,
-  type Free4TalkParticipant,
 } from "./store/free4talkStore";
 import { useGameStore } from "./store/gameStore";
+import {
+  buildRoster,
+  canStart,
+  encodeAction,
+  encodeMessage,
+  isNewer,
+  parseAppMessage,
+  startBlockedReason,
+  type AppMessage,
+  type BoardMessage,
+  type RoomMessage,
+  type RoomPhase,
+  type StateMessage,
+} from "./utils/protocol";
+import type { Brick } from "./utils/breakout";
 
 type Free4TalkEvent<T> = CustomEvent<{ from: string; data: T }>;
 
+const EMPTY_ROSTER = {
+  players: [],
+  hostMissing: false,
+  seat1: null,
+  seat2: null,
+};
+
+interface RoomSnapshot {
+  me: { id: string; role: "OWNER" | "GUEST" } | null;
+  participantList: { id: string; role: "OWNER" | "GUEST" }[];
+  readyPlayers: Set<string>;
+  roomPhase: RoomPhase;
+  epoch: number;
+  hostMissing: boolean;
+}
+
 function App() {
   const free4TalkRef = useRef<ReturnType<typeof window.Free4Talk> | null>(null);
+  const gameRef = useRef<GameHandle>(null);
+  const stateRef = useRef<StateMessage | null>(null);
+  const boardRef = useRef<Brick[] | null>(null);
+
+  const me = useFree4TalkStore((state) => state.me);
+  const participantList = useFree4TalkStore((state) => state.participantList);
+  const readyPlayers = useFree4TalkStore((state) => state.readyPlayers);
+  const roomPhase = useFree4TalkStore((state) => state.roomPhase);
+  const epoch = useFree4TalkStore((state) => state.epoch);
+  const hostMissing = useFree4TalkStore((state) => state.hostMissing);
+  const isReady = useFree4TalkStore((state) => state.isReady);
   const best = useGameStore((state) => state.best);
   const displayMode = useFree4TalkStore((state) => state.displayMode);
-  const gamePhase = useFree4TalkStore((state) => state.gamePhase);
-  const readyPlayers = useFree4TalkStore((state) => state.readyPlayers);
+
+  const epochRef = useRef(epoch);
+  const revRef = useRef(0);
+  const lastRoomRev = useRef<{ epoch: number; rev: number } | null>(null);
+  const lastStateRev = useRef<{ epoch: number; rev: number } | null>(null);
+  const lastBoardRev = useRef<{ epoch: number; rev: number } | null>(null);
+  const lastRosterKey = useRef("");
+  const hadOpponentRef = useRef(false);
+
+  const roomRef = useRef<RoomSnapshot>({
+    me: null,
+    participantList: [],
+    readyPlayers: new Set<string>(),
+    roomPhase: "lobby",
+    epoch: 1,
+    hostMissing: false,
+  });
+
+  const roster = useMemo(() => {
+    if (!me) return EMPTY_ROSTER;
+    return buildRoster(me, participantList, readyPlayers);
+  }, [me, participantList, readyPlayers]);
+
+  const isOwner = me?.role === "OWNER";
 
   useEffect(() => {
-    // Sync game best score to Free4Talk store
-    useFree4TalkStore.getState().setMyBestScore(best);
-  }, [best]);
+    epochRef.current = epoch;
+  }, [epoch]);
 
   useEffect(() => {
-    // The app must be silent while the room window is minimized.
-    if (displayMode === "MINIMIZED") {
-      useGameStore.getState().setMuted(true);
+    roomRef.current = {
+      me,
+      participantList,
+      readyPlayers,
+      roomPhase,
+      epoch,
+      hostMissing,
+    };
+  }, [me, participantList, readyPlayers, roomPhase, epoch, hostMissing]);
+
+  const nextRev = (): number => {
+    revRef.current += 1;
+    return revRef.current;
+  };
+
+  const guestIds = (): string[] =>
+    roomRef.current.participantList
+      .filter((participant) => participant.id !== roomRef.current.me?.id)
+      .map((participant) => participant.id);
+
+  const sendToGuests = useCallback((message: AppMessage): void => {
+    const ids = guestIds();
+    if (ids.length === 0) return;
+    try {
+      window.Free4Talk().sendTcpMessage(ids.join("|"), encodeMessage(message));
+    } catch {
+      // The room may be closing; the next roster/state message will catch up.
     }
-  }, [displayMode]);
+  }, []);
+
+  const applyRoomState = (
+    players: { id: string; role: "OWNER" | "GUEST"; ready: boolean; seat: number | null }[],
+    phase: RoomPhase,
+    nextEpoch: number,
+    missingHost: boolean,
+  ): void => {
+    epochRef.current = nextEpoch;
+    roomRef.current = {
+      ...roomRef.current,
+      readyPlayers: new Set(players.filter((player) => player.ready).map((player) => player.id)),
+      roomPhase: phase,
+      epoch: nextEpoch,
+      hostMissing: missingHost,
+    };
+    useFree4TalkStore.getState().setReadyIds(
+      players.filter((player) => player.ready).map((player) => player.id),
+    );
+    useFree4TalkStore.getState().setEpoch(nextEpoch);
+    useFree4TalkStore.getState().setRoomPhase(phase);
+    useFree4TalkStore.getState().setHostMissing(missingHost);
+  };
+
+  const lastRoomSignatureRef = useRef("");
+
+  const broadcastRoom = useCallback(
+    (ready: Set<string>, phase: RoomPhase, nextEpoch?: number): void => {
+    if (me?.role !== "OWNER") return;
+    const epochValue = nextEpoch ?? epochRef.current;
+    epochRef.current = epochValue;
+    const rosterNow = buildRoster(me, participantList, ready);
+    const signature = `${epochValue}|${phase}|${rosterNow.players
+      .map((player) => `${player.id}:${player.role}:${player.ready}:${player.seat}`)
+      .join("|")}`;
+    if (signature === lastRoomSignatureRef.current) return;
+    lastRoomSignatureRef.current = signature;
+    const missingHost = rosterNow.hostMissing;
+    const room: RoomMessage = {
+      kind: "ROOM",
+      v: 1,
+      epoch: epochValue,
+      rev: nextRev(),
+      phase,
+      players: rosterNow.players,
+    };
+    sendToGuests(room);
+    useFree4TalkStore.getState().setReadyIds([...ready]);
+    useFree4TalkStore.getState().setEpoch(epochValue);
+    useFree4TalkStore.getState().setRoomPhase(phase);
+    useFree4TalkStore.getState().setHostMissing(missingHost);
+    roomRef.current = {
+      ...roomRef.current,
+      readyPlayers: new Set(ready),
+      roomPhase: phase,
+      epoch: epochValue,
+      hostMissing: missingHost,
+    };
+  }, [me, participantList, sendToGuests]);
+
+  const startGame = (): void => {
+    if (!me || me.role !== "OWNER") return;
+    if (!canStart(roster, true, "lobby")) return;
+    hadOpponentRef.current = roster.seat2 !== null;
+    broadcastRoom(readyPlayers, "playing", epochRef.current + 1);
+  };
+
+  const restartGame = (): void => {
+    if (me?.role !== "OWNER") return;
+    hadOpponentRef.current = roster.seat2 !== null;
+    broadcastRoom(readyPlayers, "playing", epochRef.current + 1);
+  };
+
+  const toLobby = (): void => {
+    if (me?.role !== "OWNER") return;
+    broadcastRoom(new Set<string>(), "lobby", epochRef.current + 1);
+  };
+
+  const sendActionToOwner = (action: GameAction): void => {
+    if (!me || me.role === "OWNER") return;
+    const ownerId = roster.seat1;
+    if (!ownerId) return;
+    try {
+      window.Free4Talk().sendTcpMessage(
+        ownerId,
+        encodeAction(epochRef.current, action.type, action.x),
+      );
+    } catch {
+      // Drop the action if the room is closing.
+    }
+  };
+
+  const handleRemoteAction = (from: string, action: Extract<AppMessage, { kind: "ACTION" }>): void => {
+    if (me?.role !== "OWNER") return;
+    switch (action.type) {
+      case "READY": {
+        const next = new Set(roomRef.current.readyPlayers);
+        if (next.has(from)) next.delete(from);
+        else next.add(from);
+        broadcastRoom(next, roomRef.current.roomPhase);
+        break;
+      }
+      case "START":
+        startGame();
+        break;
+      case "RESTART":
+        restartGame();
+        break;
+      case "LOBBY":
+        toLobby();
+        break;
+      case "MOVE":
+      case "LAUNCH":
+      case "CONTINUE":
+        gameRef.current?.applyAction(action);
+        break;
+      default:
+        break;
+    }
+  };
+
+  const handleMessage = (event: Event): void => {
+    const detail = (event as Free4TalkEvent<string>).detail;
+    if (!detail || typeof detail.data !== "string") return;
+    const message = parseAppMessage(detail.data);
+    if (!message) return;
+
+    switch (message.kind) {
+      case "ROOM": {
+        if (!isNewer(lastRoomRev.current, message)) return;
+        lastRoomRev.current = { epoch: message.epoch, rev: message.rev };
+        const missingHost =
+          me?.role === "GUEST" && !message.players.some((p) => p.role === "OWNER");
+        applyRoomState(
+          message.players,
+          message.phase === "over" ? "playing" : message.phase,
+          message.epoch,
+          missingHost,
+        );
+        break;
+      }
+      case "STATE": {
+        if (!isNewer(lastStateRev.current, message)) return;
+        lastStateRev.current = { epoch: message.epoch, rev: message.rev };
+        stateRef.current = message;
+        break;
+      }
+      case "BOARD": {
+        if (!isNewer(lastBoardRev.current, message)) return;
+        lastBoardRev.current = { epoch: message.epoch, rev: message.rev };
+        boardRef.current = message.bricks;
+        break;
+      }
+      case "ACTION":
+        handleRemoteAction(detail.from, message);
+        break;
+      case "REQUEST":
+        if (me?.role === "OWNER") gameRef.current?.resync();
+        break;
+      default:
+        break;
+    }
+  };
+
+  const onPublish = (
+    message: Omit<StateMessage, "epoch" | "rev"> | Omit<BoardMessage, "epoch" | "rev">,
+  ): void => {
+    const stamped = {
+      ...message,
+      epoch: epochRef.current,
+      rev: nextRev(),
+    } as AppMessage;
+    sendToGuests(stamped);
+  };
+
+  const handlersRef = useRef<{ handleMessage: (event: Event) => void }>({
+    handleMessage: () => {},
+  });
 
   useEffect(() => {
-    // Free4Talk integration
+    handlersRef.current.handleMessage = handleMessage;
+  });
+
+  useEffect(() => {
     const free4Talk =
       free4TalkRef.current ?? (free4TalkRef.current = window.Free4Talk());
 
-    const unregister = () => {
-      window.removeEventListener("free4talk:me", onMe);
-      window.removeEventListener(
-        "free4talk:participant-list",
-        onParticipantList,
-      );
-      window.removeEventListener("free4talk:display-mode", onDisplayMode);
-      window.removeEventListener("free4talk:ready", onReady);
-      window.removeEventListener("free4talk:message", onMessage);
-    };
-
     const onMe = (event: Event) => {
-      const { from, data: me } = (event as Free4TalkEvent<Free4TalkParticipant>)
+      const { data: nextMe } = (event as Free4TalkEvent<{ id: string; role: "OWNER" | "GUEST" }>)
         .detail;
-      useFree4TalkStore.getState().setMe(me);
-      console.info("FROM", from, "me", me);
+      useFree4TalkStore.getState().setMe(nextMe);
     };
 
     const onParticipantList = (event: Event) => {
-      const { from, data: participantList } = (
-        event as Free4TalkEvent<Free4TalkParticipant[]>
-      ).detail;
-      useFree4TalkStore.getState().setParticipantList(participantList);
-      console.info("FROM", from, "participantList", participantList);
+      const { data: list } = (event as Free4TalkEvent<{ id: string; role: "OWNER" | "GUEST" }[]>)
+        .detail;
+      useFree4TalkStore.getState().setParticipantList(list);
     };
 
     const onDisplayMode = (event: Event) => {
-      const { from, data: displayMode } = (
-        event as Free4TalkEvent<Free4TalkDisplayMode>
-      ).detail;
-      useFree4TalkStore.getState().setDisplayMode(displayMode);
-      console.info("FROM", from, "display-mode", displayMode);
+      const { data: mode } = (event as Free4TalkEvent<Free4TalkDisplayMode>).detail;
+      useFree4TalkStore.getState().setDisplayMode(mode);
     };
 
     const onReady = (event: Event) => {
-      const detail = (event as Free4TalkEvent<unknown>).detail;
+      void event;
       useFree4TalkStore.getState().setReady(true);
-      console.info("FREE4TALK READY", detail);
     };
 
-    const onMessage = (event: Event) => {
-      const { from, data: message } = (event as Free4TalkEvent<string>).detail;
-      console.info("MESSAGE from", from, ":", message);
-      // Handle multiplayer game state messages
-      if (message.startsWith("game-state:")) {
-        // TODO: deserialize and sync game state
-        console.info("Received game state sync from", from);
-      }
-    };
+    const onMessage = (event: Event) => handlersRef.current.handleMessage(event);
 
     window.addEventListener("free4talk:me", onMe);
     window.addEventListener("free4talk:participant-list", onParticipantList);
@@ -90,67 +332,115 @@ function App() {
     window.addEventListener("free4talk:ready", onReady);
     window.addEventListener("free4talk:message", onMessage);
 
-    // Send ready after a short delay to allow Free4Talk to initialize
-    const timeoutId = setTimeout(() => {
-      free4Talk.sendReady();
-    }, 1000);
-
+    // READY proves the listeners are attached. The interval retry below covers a
+    // parent that fired its events before this effect ran.
+    free4Talk.sendReady();
     return () => {
-      clearTimeout(timeoutId);
-      unregister();
+      window.removeEventListener("free4talk:me", onMe);
+      window.removeEventListener("free4talk:participant-list", onParticipantList);
+      window.removeEventListener("free4talk:display-mode", onDisplayMode);
+      window.removeEventListener("free4talk:ready", onReady);
+      window.removeEventListener("free4talk:message", onMessage);
     };
   }, []);
 
-  // If in lobby phase, show lobby; otherwise show game
-  const participantList = useFree4TalkStore((state) => state.participantList);
-  const me = useFree4TalkStore((state) => state.me);
-  if (gamePhase === "lobby") {
+  useEffect(() => {
+    if (displayMode === "MINIMIZED") {
+      useGameStore.getState().setMuted(true);
+    }
+  }, [displayMode]);
+
+  useEffect(() => {
+    if (!me || me.role !== "OWNER" || roomPhase !== "playing") return;
+    const key = participantList.map((participant) => participant.id).join("|");
+    if (lastRosterKey.current === key) return;
+    lastRosterKey.current = key;
+    broadcastRoom(readyPlayers, "playing");
+    gameRef.current?.resync();
+  }, [me, participantList, roomPhase, broadcastRoom, readyPlayers]);
+
+  useEffect(() => {
+    if (!me || me.role !== "OWNER") return;
+    if (roomPhase === "playing" && hadOpponentRef.current && roster.seat2 === null) {
+      broadcastRoom(readyPlayers, "paused");
+    } else if (roomPhase === "paused" && roster.seat2 !== null) {
+      broadcastRoom(readyPlayers, "playing");
+    }
+  }, [me, roomPhase, roster.seat2, broadcastRoom, readyPlayers]);
+
+  useEffect(() => {
+    if (!me || me.role === "OWNER") return;
+    if (roomPhase === "playing" && roster.hostMissing) {
+      useFree4TalkStore.getState().setRoomPhase("paused");
+    }
+  }, [me, roomPhase, roster.hostMissing]);
+
+  useEffect(() => {
+    if (isReady) return;
+    const retry = window.setInterval(() => {
+      if (!useFree4TalkStore.getState().isReady) free4TalkRef.current?.sendReady();
+    }, 3000);
+    return () => window.clearInterval(retry);
+  }, [isReady]);
+
+  const toggleMyReady = (): void => {
+    if (!me) return;
+    if (me.role === "OWNER") {
+      const next = new Set(roomRef.current.readyPlayers);
+      if (next.has(me.id)) next.delete(me.id);
+      else next.add(me.id);
+      broadcastRoom(next, roomRef.current.roomPhase);
+    } else {
+      sendActionToOwner({ type: "READY" });
+    }
+  };
+
+  const startReason = isOwner
+    ? startBlockedReason(roster, true, roomPhase)
+    : null;
+
+  if (!me) {
     return (
-      <div className="wrap">
-        <h2>Breakout Multiplayer Lobby</h2>
-        <p>Participants in the room:</p>
-        <ul>
-            {participantList.map((p) => (
-              <li key={p.id} style={{ marginBottom: "8px" }}>
-                <iframe
-                  src={`https://www.free4talk.com/external-app-client.html?type=avatar&id=${p.id}`}
-                  sandbox="allow-scripts allow-same-origin"
-                  style={{ border: "none", background: "transparent", width: "24px", height: "24px", verticalAlign: "middle" }}
-                  title="avatar"
-                />
-                <iframe
-                  src={`https://www.free4talk.com/external-app-client.html?type=name&id=${p.id}`}
-                  sandbox="allow-scripts allow-same-origin"
-                  style={{ border: "none", background: "transparent", verticalAlign: "middle", marginLeft: "8px" }}
-                  title="name"
-                />
-                {" "}({p.role})
-              </li>
-            ))}
-        </ul>
-        {me?.role === "OWNER" && (
-          <div>
-            {readyPlayers.size > 0 && <p>Players ready: {readyPlayers.size}</p>}
-            <button
-              onClick={() =>
-                useFree4TalkStore.getState().setGamePhase("playing")
-              }
-              disabled={readyPlayers.size < 2}
-            >
-              START GAME ({readyPlayers.size} players)
-            </button>
-          </div>
-        )}
+      <div className="lobby connecting">
+        <p className="eyebrow">Free4Talk · multiplayer</p>
+        <h1 className="lobby-title">Connecting to the room…</h1>
+        <p className="lobby-tag">Waiting for the host to send your participant details.</p>
       </div>
+    );
+  }
+
+  if (roomPhase === "lobby") {
+    return (
+      <Lobby
+        me={me}
+        roster={roster}
+        isOwner={isOwner}
+        best={best}
+        canStart={canStart(roster, isOwner, "lobby")}
+        startReason={startReason}
+        onToggleReady={toggleMyReady}
+        onStart={startGame}
+      />
     );
   }
 
   return (
     <>
-      <main>
-        <Game />
-      </main>
-      <div className="footer">Made by Aurtho · v1.1.0</div>
+      <Game
+        ref={gameRef}
+        me={me}
+        roster={roster}
+        roomPhase={roomPhase === "paused" ? "paused" : "playing"}
+        isOwner={isOwner}
+        epoch={epoch}
+        stateRef={stateRef}
+        boardRef={boardRef}
+        sendAction={sendActionToOwner}
+        onPublish={onPublish}
+        onLeave={toLobby}
+        onRestart={restartGame}
+      />
+      <div className="footer">Made by Aurtho · v1.2.0</div>
     </>
   );
 }
