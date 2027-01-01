@@ -231,7 +231,7 @@ describe("breakout transitions", () => {
     launch(world, 1);
     dropBall(world, 1);
 
-    const { events, result } = step(world, 2, idle);
+    const { events, result } = step(world, 120, idle);
 
     expect(result).toBeNull();
     expect(world.lives[0]).toBe(2);
@@ -254,7 +254,7 @@ describe("breakout transitions", () => {
     parked.vy = 0;
     dropBall(world, 1);
 
-    const { result } = step(world, 2, idle);
+    const { result } = step(world, 120, idle);
 
     expect(result).toBeNull();
     expect(world.lives[0]).toBe(2);
@@ -272,7 +272,7 @@ describe("breakout transitions", () => {
     launch(world, 1);
     dropBall(world, 1);
 
-    const { result } = step(world, 2, idle);
+    const { result } = step(world, 120, idle);
 
     expect(result).not.toBeNull();
     expect(result?.winner).toBe(2);
@@ -292,7 +292,7 @@ describe("breakout transitions", () => {
     dropBall(world, 1);
     dropBall(world, 2);
 
-    const { result } = step(world, 2, idle);
+    const { result } = step(world, 120, idle);
 
     expect(result?.winner).toBe(1);
     expect(result?.lives).toEqual([0, 0]);
@@ -306,7 +306,7 @@ describe("breakout transitions", () => {
     dropBall(world, 1);
     dropBall(world, 2);
 
-    const { result } = step(world, 2, idle);
+    const { result } = step(world, 120, idle);
 
     expect(result?.winner).toBe("draw");
   });

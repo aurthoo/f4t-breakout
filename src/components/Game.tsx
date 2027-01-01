@@ -32,6 +32,7 @@ import {
   type Seat,
 } from "../utils/breakout";
 import { useGameStore } from "../store/gameStore";
+import { sampleGuestState, type GuestSnapshot } from "../utils/guestInterpolation";
 import {
   type ActionType,
   type BoardMessage,
@@ -64,6 +65,9 @@ interface GameProps {
   onPublish: (
     message: Omit<StateMessage, "epoch" | "rev"> | Omit<BoardMessage, "epoch" | "rev">,
   ) => void;
+  onPublishLive: (message: Omit<StateMessage, "epoch" | "rev">) => void;
+  snapshotsRef: MutableRefObject<GuestSnapshot[]>;
+  lastFullRef: MutableRefObject<StateMessage | null>;
   onLeave: () => void;
   onRestart: () => void;
 }
@@ -114,6 +118,25 @@ function createBackground(dpr: number): HTMLCanvasElement {
   ctx.lineTo(PLAY_R, H);
   ctx.stroke();
 
+  return canvas;
+}
+
+function createBoardLayer(dpr: number, bricks: Brick[]): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return canvas;
+  ctx.scale(dpr, dpr);
+  for (const brick of bricks) {
+    if (!brick.alive) continue;
+    ctx.fillStyle = `hsl(${(brick.row * 71) % 360} 65% 58%)`;
+    roundedRect(ctx, brick.x, brick.y, brick.w, brick.h, 4);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.25)";
+    roundedRect(ctx, brick.x + 2, brick.y + 2, brick.w - 4, 4, 2);
+    ctx.fill();
+  }
   return canvas;
 }
 
@@ -174,19 +197,24 @@ function drawBreakout(
   ctx: CanvasRenderingContext2D,
   world: BreakoutWorld,
   background: HTMLCanvasElement,
+  boardLayer: HTMLCanvasElement | null,
   ballSprites: [HTMLCanvasElement, HTMLCanvasElement],
   paddleSprites: [HTMLCanvasElement, HTMLCanvasElement],
 ): void {
   ctx.drawImage(background, 0, 0, W, H);
 
-  for (const brick of world.bricks) {
-    if (!brick.alive) continue;
-    ctx.fillStyle = `hsl(${(brick.row * 71) % 360} 65% 58%)`;
-    roundedRect(ctx, brick.x, brick.y, brick.w, brick.h, 4);
-    ctx.fill();
-    ctx.fillStyle = "rgba(255,255,255,.25)";
-    roundedRect(ctx, brick.x + 2, brick.y + 2, brick.w - 4, 4, 2);
-    ctx.fill();
+  if (boardLayer) {
+    ctx.drawImage(boardLayer, 0, 0, W, H);
+  } else {
+    for (const brick of world.bricks) {
+      if (!brick.alive) continue;
+      ctx.fillStyle = `hsl(${(brick.row * 71) % 360} 65% 58%)`;
+      roundedRect(ctx, brick.x, brick.y, brick.w, brick.h, 4);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.25)";
+      roundedRect(ctx, brick.x + 2, brick.y + 2, brick.w - 4, 4, 2);
+      ctx.fill();
+    }
   }
 
   const ballSize = (BALL_R + 12) * 2;
@@ -238,6 +266,81 @@ function drawBreakout(
   }
 }
 
+type BreakoutPerf = {
+  loops: number;
+  steps: number;
+  renders: number;
+  frames: number;
+  snapshotBufferDepth: number;
+  boardLayerBuilds: number;
+  renderedGridHash: number;
+  simulationP95Ms: number;
+  drawP95Ms: number;
+  frameP95Ms: number;
+  effectivePixelRatio: number;
+  boardLayerWidth: number;
+  boardLayerHeight: number;
+};
+
+type TimingWindow = {
+  samples: Float64Array;
+  sorted: Float64Array;
+  index: number;
+  count: number;
+};
+
+type RendererTiming = {
+  simulation: TimingWindow;
+  draw: TimingWindow;
+  frame: TimingWindow;
+  framesSincePercentile: number;
+};
+
+const TIMING_WINDOW_SIZE = 120;
+const PERCENTILE_UPDATE_INTERVAL = 30;
+
+function createTimingWindow(): TimingWindow {
+  return {
+    samples: new Float64Array(TIMING_WINDOW_SIZE),
+    sorted: new Float64Array(TIMING_WINDOW_SIZE),
+    index: 0,
+    count: 0,
+  };
+}
+
+function recordTimingSample(window: TimingWindow, value: number): void {
+  window.samples[window.index] = value;
+  window.index = (window.index + 1) % TIMING_WINDOW_SIZE;
+  window.count = Math.min(TIMING_WINDOW_SIZE, window.count + 1);
+}
+
+function percentile95(window: TimingWindow): number {
+  window.sorted.set(window.samples.subarray(0, window.count));
+  window.sorted.subarray(0, window.count).sort();
+  const index = Math.max(0, Math.ceil(window.count * 0.95) - 1);
+  return window.count > 0 ? window.sorted[index] : 0;
+}
+
+function boardHash(world: BreakoutWorld): number {
+  let hash = 2166136261;
+  const mix = (value: number): void => {
+    hash = Math.imul(hash ^ value, 16777619);
+  };
+  mix(world.level);
+  mix(world.phase === "over" ? 1 : 0);
+  for (const brick of world.bricks) {
+    mix(brick.alive ? 1 : 0);
+    mix(Math.round(brick.x));
+    mix(Math.round(brick.y));
+    mix(brick.row);
+  }
+  return hash >>> 0;
+}
+
+const perfEnabled =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).has("perf");
+
 export default function Game({
   ref,
   me,
@@ -249,6 +352,9 @@ export default function Game({
   boardRef,
   sendAction,
   onPublish,
+  onPublishLive,
+  snapshotsRef,
+  lastFullRef,
   onLeave,
   onRestart,
 }: GameProps) {
@@ -266,8 +372,17 @@ export default function Game({
   const boardVersionRef = useRef(1);
   const lastSentBoardRef = useRef(0);
   const lastLevelRef = useRef(1);
+  const lastSentPhaseRef = useRef<GamePhase>("ready");
+  const lastSentLevelRef = useRef(1);
+  const lastSentResultRef = useRef<GameResult | null>(null);
+  const lastLiveRef = useRef(0);
+  const lastTcpRef = useRef(0);
   const lastPublishRef = useRef(0);
   const copyTimeoutRef = useRef<number | null>(null);
+  const boardLayerRef = useRef<HTMLCanvasElement | null>(null);
+  const perfRef = useRef<BreakoutPerf | null>(null);
+  const rendererTimingRef = useRef<RendererTiming | null>(null);
+  const lastDrawnBoardVersionRef = useRef(-1);
 
   const best = useGameStore((state) => state.best);
   const setBest = useGameStore((state) => state.setBest);
@@ -322,6 +437,9 @@ export default function Game({
       boardRef,
       sendAction,
       onPublish,
+      onPublishLive,
+      snapshotsRef,
+      lastFullRef,
       onLeave,
       onRestart,
     },
@@ -337,9 +455,42 @@ export default function Game({
       boardRef,
       sendAction,
       onPublish,
+      onPublishLive,
+      snapshotsRef,
+      lastFullRef,
       onLeave,
       onRestart,
     };
+  });
+
+  useEffect(() => {
+    if (!perfEnabled) return;
+    const perfWindow = window as Window & { __breakoutPerf?: BreakoutPerf };
+    perfRef.current = perfWindow.__breakoutPerf ??= {
+      loops: 0,
+      steps: 0,
+      renders: 0,
+      frames: 0,
+      snapshotBufferDepth: 0,
+      boardLayerBuilds: 0,
+      renderedGridHash: 0,
+      simulationP95Ms: 0,
+      drawP95Ms: 0,
+      frameP95Ms: 0,
+      effectivePixelRatio: 0,
+      boardLayerWidth: 0,
+      boardLayerHeight: 0,
+    };
+    rendererTimingRef.current ??= {
+      simulation: createTimingWindow(),
+      draw: createTimingWindow(),
+      frame: createTimingWindow(),
+      framesSincePercentile: 0,
+    };
+  }, []);
+
+  useEffect(() => {
+    if (perfRef.current) perfRef.current.renders += 1;
   });
 
   const commitView = useCallback(
@@ -419,16 +570,12 @@ export default function Game({
     }
   }, [beep]);
 
-  const publishNow = useCallback(() => {
-    const props = propsRef.current;
-    if (!props.isOwner) return;
-    const world = worldRef.current;
-    if (!world) return;
-
-    const includeBoard = boardVersionRef.current !== lastSentBoardRef.current;
-    lastSentBoardRef.current = boardVersionRef.current;
-
-    props.onPublish({
+  const buildFullState = useCallback(
+    (
+      world: BreakoutWorld,
+      events: BreakoutEvent[],
+      includeBoard: boolean,
+    ): Omit<StateMessage, "epoch" | "rev"> => ({
       kind: "STATE",
       v: 1,
       phase: world.phase,
@@ -439,9 +586,68 @@ export default function Game({
       level: world.level,
       best: world.best,
       result: resultRef.current,
-      events: pendingEventsRef.current.splice(0),
+      events,
       boardRev: boardVersionRef.current,
       ...(includeBoard ? { board: world.bricks } : {}),
+    }),
+    [],
+  );
+
+  const buildLiveState = useCallback(
+    (
+      world: BreakoutWorld,
+      events: BreakoutEvent[],
+      includeBoard = false,
+    ): Omit<StateMessage, "epoch" | "rev"> =>
+      buildFullState(world, events, includeBoard),
+    [buildFullState],
+  );
+
+  const publishNow = useCallback((includeBoard = true) => {
+    const props = propsRef.current;
+    if (!props.isOwner) return;
+    const world = worldRef.current;
+    if (!world) return;
+
+    const include = includeBoard || boardVersionRef.current !== lastSentBoardRef.current;
+    lastSentBoardRef.current = boardVersionRef.current;
+    props.onPublish(buildFullState(world, pendingEventsRef.current.splice(0), include));
+  }, [buildFullState]);
+
+  const publishFull = useCallback((events: BreakoutEvent[], includeBoard: boolean) => {
+    const props = propsRef.current;
+    if (!props.isOwner) return;
+    const world = worldRef.current;
+    if (!world) return;
+    props.onPublish(buildFullState(world, events, includeBoard));
+  }, [buildFullState]);
+
+  const publishLive = useCallback((events: BreakoutEvent[], includeBoard = false) => {
+    const props = propsRef.current;
+    if (!props.isOwner) return;
+    const world = worldRef.current;
+    if (!world) return;
+    props.onPublishLive(buildLiveState(world, events, includeBoard));
+  }, [buildLiveState]);
+
+  const publishFallback = useCallback((events: BreakoutEvent[]) => {
+    const props = propsRef.current;
+    if (!props.isOwner) return;
+    const world = worldRef.current;
+    if (!world) return;
+    props.onPublish(buildLiveState(world, events, false));
+  }, [buildLiveState]);
+
+  const publishBoard = useCallback(() => {
+    const props = propsRef.current;
+    if (!props.isOwner) return;
+    const world = worldRef.current;
+    if (!world) return;
+    props.onPublish({
+      kind: "BOARD",
+      v: 1,
+      level: world.level,
+      bricks: world.bricks,
     });
   }, []);
 
@@ -505,6 +711,11 @@ const startOwnerWorld = useCallback(() => {
   boardVersionRef.current = 1;
   lastSentBoardRef.current = 0;
   lastLevelRef.current = 1;
+  lastSentPhaseRef.current = "serve";
+  lastSentLevelRef.current = 1;
+  lastSentResultRef.current = null;
+  lastLiveRef.current = 0;
+  lastTcpRef.current = 0;
   lastPublishRef.current = 0;
   commitView("serve", null, 1, false);
   publishNow();
@@ -775,6 +986,12 @@ useEffect(() => {
 
     if (!worldRef.current) worldRef.current = createWorld(bestRef.current);
     if (!displayRef.current) displayRef.current = createWorld(bestRef.current);
+    boardLayerRef.current = createBoardLayer(
+      dpr,
+      worldRef.current.bricks,
+    );
+    lastDrawnBoardVersionRef.current = boardVersionRef.current;
+    if (perfRef.current) perfRef.current.loops += 1;
 
     let last = performance.now();
     let raf = 0;
@@ -785,6 +1002,8 @@ useEffect(() => {
         last = time;
         return;
       }
+      const frameStartedAt = perfRef.current ? performance.now() : 0;
+      if (perfRef.current) perfRef.current.frames += 1;
 
       const dt = Math.min((time - last) / 16.666, 2.5);
       last = time;
@@ -794,10 +1013,20 @@ useEffect(() => {
 
       if (props.isOwner) {
         if (props.roomPhase !== "paused") {
+          const simulationStartedAt = perfRef.current ? performance.now() : 0;
           const { events, result } = step(world, dt, [
             keysRef.current,
             { left: false, right: false },
           ]);
+          if (perfRef.current) {
+            perfRef.current.steps += 1;
+            if (rendererTimingRef.current) {
+              recordTimingSample(
+                rendererTimingRef.current.simulation,
+                performance.now() - simulationStartedAt,
+              );
+            }
+          }
           for (const event of events) {
             pendingEventsRef.current.push(event);
             playEvent(event);
@@ -814,25 +1043,78 @@ useEffect(() => {
           }
           if (boardChanged) boardVersionRef.current += 1;
 
-          const cadence = world.phase === "playing" ? 1000 / 60 : 1000 / 20;
-          if (
-            time - lastPublishRef.current >= cadence ||
-            world.phase === "over"
-          ) {
-            publishNow();
-            lastPublishRef.current = time;
+          const phaseChanged = world.phase !== lastSentPhaseRef.current;
+          const levelChanged = world.level !== lastSentLevelRef.current;
+          const resultChanged =
+            resultRef.current !== null &&
+            resultRef.current !== lastSentResultRef.current;
+          const significant =
+            events.some(
+              (event) =>
+                event.type === "brick" ||
+                event.type === "lose" ||
+                event.type === "level" ||
+                event.type === "over",
+            ) ||
+            phaseChanged ||
+            levelChanged ||
+            resultChanged;
+
+          if (boardChanged) {
+            publishBoard();
+            lastSentBoardRef.current = boardVersionRef.current;
+          }
+
+          if (significant || world.phase === "over") {
+            publishFull(events, true);
+            lastSentBoardRef.current = boardVersionRef.current;
+            lastSentPhaseRef.current = world.phase;
+            lastSentLevelRef.current = world.level;
+            lastSentResultRef.current = resultRef.current;
+            lastTcpRef.current = time;
+            lastLiveRef.current = time;
+          } else if (world.phase === "playing") {
+            if (time - lastLiveRef.current >= 1000 / 60) {
+              publishLive(events, false);
+              lastLiveRef.current = time;
+            }
+            if (time - lastTcpRef.current >= 200) {
+              publishFallback(events);
+              lastTcpRef.current = time;
+            }
+          } else if (time - lastTcpRef.current >= 1000 / 20) {
+            publishFull(events, true);
+            lastSentBoardRef.current = boardVersionRef.current;
+            lastSentPhaseRef.current = world.phase;
+            lastSentLevelRef.current = world.level;
+            lastSentResultRef.current = resultRef.current;
+            lastTcpRef.current = time;
+            lastLiveRef.current = time;
           }
         }
         commitView(world.phase, resultRef.current, world.level, false);
       } else {
-        const state = props.stateRef.current;
-        if (state) {
-          if (state.epoch !== lastEpochRef.current) {
-            lastEpochRef.current = state.epoch;
+        const latest = props.stateRef.current;
+        if (latest) {
+          if (latest.epoch !== lastEpochRef.current) {
+            lastEpochRef.current = latest.epoch;
             lastPlayedRevRef.current = -1;
-            if (state.board) displayRef.current!.bricks = state.board;
+            if (latest.board) displayRef.current!.bricks = latest.board;
           }
-          syncDisplay(state);
+          const full = props.lastFullRef.current;
+          if (full && full.rev !== lastPlayedRevRef.current) {
+            for (const event of full.events) playEvent(event);
+            lastPlayedRevRef.current = full.rev;
+          }
+
+          const renderState = sampleGuestState(
+            props.snapshotsRef.current,
+            latest,
+            full,
+            props.boardRef.current,
+            performance.now(),
+          );
+          syncDisplay(renderState);
 
           const now = performance.now();
           const seat: 0 | 1 | null =
@@ -841,10 +1123,12 @@ useEffect(() => {
           const keys = keysRef.current;
           if (
             seat !== null &&
-            (state.phase === "playing" || state.phase === "serve") &&
+            (renderState.phase === "playing" || renderState.phase === "serve") &&
             (keys.left || keys.right)
           ) {
-            if (!inputFresh) predictedPaddleXRef.current = state.paddles[seat].x;
+            if (!inputFresh) {
+              predictedPaddleXRef.current = renderState.paddles[seat].x;
+            }
             if (keys.left) {
               predictedPaddleXRef.current = clampSeatPaddle(
                 (seat + 1) as Seat,
@@ -870,24 +1154,69 @@ useEffect(() => {
           } else if (seat !== null && inputFresh) {
             displayRef.current!.paddles[seat].x = predictedPaddleXRef.current;
           } else if (seat !== null) {
-            predictedPaddleXRef.current = state.paddles[seat].x;
+            predictedPaddleXRef.current = renderState.paddles[seat].x;
             displayRef.current!.paddles[seat].x = predictedPaddleXRef.current;
           }
 
-          if (state.rev !== lastPlayedRevRef.current) {
-            for (const event of state.events) playEvent(event);
-            lastPlayedRevRef.current = state.rev;
-          }
-
-          commitView(state.phase, state.result, state.level, false);
+          commitView(
+            latest.phase,
+            latest.result ?? full?.result ?? null,
+            latest.level,
+            false,
+          );
         } else {
           commitView("ready", null, 1, true);
         }
       }
 
       const drawWorld = props.isOwner ? world : displayRef.current;
+      const drawStartedAt = perfRef.current ? performance.now() : 0;
       if (drawWorld) {
-        drawBreakout(ctx, drawWorld, background, ballSprites, paddleSprites);
+        const boardVersion = props.isOwner
+          ? boardVersionRef.current
+          : (props.stateRef.current?.boardRev ?? 0);
+        if (
+          boardVersion !== lastDrawnBoardVersionRef.current ||
+          !boardLayerRef.current
+        ) {
+          boardLayerRef.current = createBoardLayer(dpr, drawWorld.bricks);
+          lastDrawnBoardVersionRef.current = boardVersion;
+          if (perfRef.current) perfRef.current.boardLayerBuilds += 1;
+        }
+        drawBreakout(
+          ctx,
+          drawWorld,
+          background,
+          boardLayerRef.current,
+          ballSprites,
+          paddleSprites,
+        );
+      }
+      if (perfRef.current) {
+        if (rendererTimingRef.current) {
+          recordTimingSample(
+            rendererTimingRef.current.draw,
+            performance.now() - drawStartedAt,
+          );
+        }
+        perfRef.current.snapshotBufferDepth = props.snapshotsRef.current.length;
+        perfRef.current.renderedGridHash = drawWorld
+          ? boardHash(drawWorld)
+          : 0;
+        perfRef.current.effectivePixelRatio = dpr;
+        perfRef.current.boardLayerWidth = boardLayerRef.current?.width ?? 0;
+        perfRef.current.boardLayerHeight = boardLayerRef.current?.height ?? 0;
+        const timing = rendererTimingRef.current;
+        if (timing) {
+          recordTimingSample(timing.frame, performance.now() - frameStartedAt);
+          timing.framesSincePercentile += 1;
+          if (timing.framesSincePercentile >= PERCENTILE_UPDATE_INTERVAL) {
+            perfRef.current.simulationP95Ms = percentile95(timing.simulation);
+            perfRef.current.drawP95Ms = percentile95(timing.draw);
+            perfRef.current.frameP95Ms = percentile95(timing.frame);
+            timing.framesSincePercentile = 0;
+          }
+        }
       }
 
       const score0 = score0Ref.current;
@@ -913,7 +1242,16 @@ useEffect(() => {
         window.clearTimeout(copyTimeoutRef.current);
       }
     };
-  }, [commitView, playEvent, publishNow, syncDisplay]);
+  }, [
+    commitView,
+    playEvent,
+    publishNow,
+    publishFull,
+    publishLive,
+    publishFallback,
+    publishBoard,
+    syncDisplay,
+  ]);
 
   const isPlayer =
     roster.seat1 === me.id || roster.seat2 === me.id;

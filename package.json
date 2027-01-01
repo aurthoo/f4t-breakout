@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "test": "node --test tests/free4talkStore.test.mjs tests/responsive-layout.test.mjs && vitest run tests/breakout.test.ts tests/protocol.test.ts tests/profile.test.ts",
+    "test": "node --test tests/free4talkStore.test.mjs tests/responsive-layout.test.mjs && vitest run tests/breakout.test.ts tests/protocol.test.ts tests/profile.test.ts tests/guestInterpolation.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

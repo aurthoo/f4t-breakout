@@ -52,7 +52,7 @@ Breakout is a React + TypeScript + Vite-based brick breaker arcade game that run
 
 - Pure module: `src/utils/breakout.ts` (no DOM, no audio, no React)
 - Dual world: two paddles (seats 1/2), two balls, shared bricks, per-seat scores/lives. Each ball is deflected only by its owner's paddle; the first player to 0 lives loses; a level-up resets both balls to serve.
-- Constants: canvas 480×640, play area, paddle/ball sizes, brick grid, row colors
+- Constants: canvas 600×860, play area, paddle/ball sizes, brick grid, row colors
 - Types: `GamePhase`, `Brick`, `Particle`, `TrailPoint`, `Paddle`, `Ball`, `BreakoutWorld`, `BreakoutEvent`, `GameResult`, `InputState`; `GameResult` carries per-seat `scores`/`lives`, `winner` (1 | 2 | "draw"), `medals`, `isRecord`, and `best`
 - Functions: `baseSpeed`, `rowCount`, `medalFor`, `buildBricks`, `createWorld`, `startWorld`, `prepareServe(world, seats?)`, `launch(world, seat)`, `nextLevel`, `finishGame`, `step(world, dt, [InputState, InputState])`
 - `step(world, dt, inputs)` mutates the world and returns `{ events, result }`. `dt` is in 60fps frames (capped at 2.5); events carry the seat/row and drive sound effects, and `result` carries the game-over payload (per-seat scores/lives, winner/draw, medals, record/best)
@@ -74,7 +74,8 @@ f4t-breakout/
 │   │   └── gameStore.ts      # Best score and mute state (persisted)
 │   └── utils/
 │       ├── breakout.ts       # Pure game logic, constants, types
-│       └── protocol.ts       # Room/state/action wire format + validation
+│       ├── protocol.ts       # Room/state/action wire format + validation
+│       └── guestInterpolation.ts # Guest snapshot buffer + interpolation
 ├── public/
 │   ├── free4talk.js          # Free4Talk API client
 │   ├── icon.png              # 48×48 app icon
@@ -122,7 +123,8 @@ When display mode is `MINIMIZED`, the app must be silent. `App.tsx` stores the m
 
 - Free4Talk handshake, event store, best-score sync, lobby/roster/ready/start gating, responsive canvas sizing, footer, and share button stay outside the game logic
 - `App.tsx` owns the Free4Talk client ref, event listeners, room/lobby state, and remote-action routing by sender seat; `Game.tsx` owns the game, rendering, and per-seat input/actions
-- Multiplayer: the owner publishes authoritative state with two paddles/balls/scores/lives; the guest predicts its own paddle and reconciles from the published state. MOVE/LAUNCH carry a seat and are validated against the sender's seat before applying (see `src/utils/protocol.ts`).
+- Multiplayer: the owner publishes authoritative state over UDP at ~60 Hz for live motion, sends a TCP keyframe every 200 ms, and sends full states on bricks/lives/level/phase changes. The guest keeps a 1 s snapshot buffer, renders 48 ms behind the newest packet with continuous paddle/ball interpolation, and plays discrete events from the newest full state. MOVE/LAUNCH carry a seat and are validated against the sender's seat before applying (see `src/utils/protocol.ts`).
+- Rendering: the owner draws its authoritative world; the guest draws an interpolated copy. The brick board is cached in a separate board layer and rebuilt only when `boardRev` changes, so per-frame cost is background + board blit + balls/paddles/particles. `?perf=1` exposes `window.__breakoutPerf` (loops/steps/renders/frames, snapshot buffer depth, board-layer builds/hash, rolling p95 simulation/draw/frame timings).
 
 ## Testing
 
@@ -130,6 +132,8 @@ When display mode is `MINIMIZED`, the app must be silent. `App.tsx` stores the m
 
 - `pnpm test` runs the Node test runner for stores/layout and Vitest for the pure Breakout logic
 - Logic tests cover board setup, serve/launch, per-seat paddle and brick collisions, per-seat scoring with shared bricks, per-ball life loss, win/draw, level-up reset, and seat-aware action/message validation
+- Guest interpolation is pure/pinned: snapshot buffering, render-delay bracketing, discrete snap on board/level/phase changes, active-toggle rejection, and board source selection
+- `?perf=1` exposes owner step/frame counts, guest frame counts, snapshot buffer depth, board-layer builds/hash, and p95 timings; the manual checklist below verifies the owner loop, guest convergence, and board-size/layout
 
 ### Local Testing
 

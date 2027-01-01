@@ -8,8 +8,7 @@ import {
   type Free4TalkDisplayMode,
 } from "./store/free4talkStore";
 import { useGameStore } from "./store/gameStore";
-import {
-  buildRoster,
+import { buildRoster,
   canStart,
   encodeAction,
   encodeMessage,
@@ -22,6 +21,7 @@ import {
   type RoomPhase,
   type StateMessage,
 } from "./utils/protocol";
+import { pushGuestSnapshot, type GuestSnapshot } from "./utils/guestInterpolation";
 import type { Brick } from "./utils/breakout";
 
 type Free4TalkEvent<T> = CustomEvent<{ from: string; data: T }>;
@@ -47,6 +47,8 @@ function App() {
   const gameRef = useRef<GameHandle>(null);
   const stateRef = useRef<StateMessage | null>(null);
   const boardRef = useRef<Brick[] | null>(null);
+  const snapshotsRef = useRef<GuestSnapshot[]>([]);
+  const lastFullRef = useRef<StateMessage | null>(null);
 
   const me = useFree4TalkStore((state) => state.me);
   const participantList = useFree4TalkStore((state) => state.participantList);
@@ -114,6 +116,16 @@ function App() {
       window.Free4Talk().sendTcpMessage(ids.join("|"), encodeMessage(message));
     } catch {
       // The room may be closing; the next roster/state message will catch up.
+    }
+  }, []);
+
+  const sendToGuestsLive = useCallback((message: AppMessage): void => {
+    const ids = guestIds();
+    if (ids.length === 0) return;
+    try {
+      window.Free4Talk().sendUdpMessage(ids.join("|"), encodeMessage(message));
+    } catch {
+      // Best effort: the owner's TCP keyframes keep the guest moving.
     }
   }, []);
 
@@ -257,8 +269,14 @@ function App() {
       case "ROOM": {
         if (!isNewer(lastRoomRev.current, message)) return;
         lastRoomRev.current = { epoch: message.epoch, rev: message.rev };
+        const epochChanged = message.epoch !== roomRef.current.epoch;
         const missingHost =
           me?.role === "GUEST" && !message.players.some((p) => p.role === "OWNER");
+        if (epochChanged) {
+          snapshotsRef.current.length = 0;
+          lastFullRef.current = null;
+          boardRef.current = null;
+        }
         applyRoomState(
           message.players,
           message.phase === "over" ? "playing" : message.phase,
@@ -271,6 +289,11 @@ function App() {
         if (!isNewer(lastStateRev.current, message)) return;
         lastStateRev.current = { epoch: message.epoch, rev: message.rev };
         stateRef.current = message;
+        pushGuestSnapshot(snapshotsRef.current, message);
+        if (message.events.length > 0 || message.board) {
+          lastFullRef.current = message;
+          if (message.board) boardRef.current = message.board;
+        }
         break;
       }
       case "BOARD": {
@@ -299,6 +322,15 @@ function App() {
       rev: nextRev(),
     } as AppMessage;
     sendToGuests(stamped);
+  };
+
+  const onPublishLive = (message: Omit<StateMessage, "epoch" | "rev">): void => {
+    const stamped = {
+      ...message,
+      epoch: epochRef.current,
+      rev: nextRev(),
+    } as AppMessage;
+    sendToGuestsLive(stamped);
   };
 
   const handlersRef = useRef<{ handleMessage: (event: Event) => void }>({
@@ -448,6 +480,9 @@ function App() {
         boardRef={boardRef}
         sendAction={sendActionToOwner}
         onPublish={onPublish}
+        onPublishLive={onPublishLive}
+        snapshotsRef={snapshotsRef}
+        lastFullRef={lastFullRef}
         onLeave={toLobby}
         onRestart={restartGame}
       />

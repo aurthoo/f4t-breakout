@@ -1,5 +1,5 @@
-export const W = 480;
-export const H = 640;
+export const W = 600;
+export const H = 860;
 export const WALL = 10;
 export const TOP_H = 54;
 export const PLAY_L = WALL;
