@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import type { Ball, Paddle } from "../src/utils/breakout";
 import {
   buildRoster,
   canStart,
@@ -14,16 +15,34 @@ const owner: Participant = { id: "owner-1", role: "OWNER" };
 const guest: Participant = { id: "guest-2", role: "GUEST" };
 const third: Participant = { id: "guest-3", role: "GUEST" };
 
+const paddle = (seat: 1 | 2, overrides: Partial<Paddle> = {}): Paddle => ({
+  seat,
+  x: seat === 1 ? 100 : 300,
+  vx: 0,
+  ...overrides,
+});
+
+const ball = (seat: 1 | 2, overrides: Partial<Ball> = {}): Ball => ({
+  seat,
+  x: 200,
+  y: 560,
+  vx: 0,
+  vy: 0,
+  speed: 4.6,
+  active: false,
+  ...overrides,
+});
+
 const state = (overrides: Partial<StateMessage> = {}): StateMessage => ({
   kind: "STATE",
   v: 1,
   epoch: 1,
   rev: 3,
   phase: "serve",
-  paddleX: 200,
-  ball: { x: 240, y: 560, vx: 0, vy: 0, speed: 4.6 },
-  score: 0,
-  lives: 3,
+  paddles: [paddle(1), paddle(2)],
+  balls: [ball(1), ball(2)],
+  scores: [0, 0],
+  lives: [3, 3],
   level: 1,
   best: 0,
   result: null,
@@ -84,7 +103,6 @@ const readyRoster = buildRoster(
 );
 
 describe("canStart", () => {
-
   test("owner can start when both seats are ready", () => {
     expect(canStart(readyRoster, true, "lobby")).toBe(true);
   });
@@ -147,13 +165,21 @@ describe("message validation", () => {
     expect(parseAppMessage("not json")).toBeNull();
     expect(parseAppMessage("game:not json")).toBeNull();
     expect(parseAppMessage(`game:${JSON.stringify({ ...state(), v: 2 })}`)).toBeNull();
-    expect(parseAppMessage(`game:${JSON.stringify({ ...state(), score: -1 })}`)).toBeNull();
-    expect(parseAppMessage(`game:${JSON.stringify({ ...state(), lives: 0 })}`)).toBeNull();
     expect(
-      parseAppMessage(`game:${JSON.stringify({ ...state(), paddleX: -50 })}`),
+      parseAppMessage(`game:${JSON.stringify({ ...state(), scores: [-1, 0] })}`),
     ).toBeNull();
     expect(
-      parseAppMessage(`game:${JSON.stringify({ ...state(), ball: { ...state.ball, speed: 0 } })}`),
+      parseAppMessage(`game:${JSON.stringify({ ...state(), lives: [0, 3] })}`),
+    ).toBeNull();
+    expect(
+      parseAppMessage(
+        `game:${JSON.stringify({ ...state(), paddles: [paddle(1, { x: -50 }), paddle(2)] })}`,
+      ),
+    ).toBeNull();
+    expect(
+      parseAppMessage(
+        `game:${JSON.stringify({ ...state(), balls: [{ ...ball(1), speed: 0 }, ball(2)] })}`,
+      ),
     ).toBeNull();
     expect(
       parseAppMessage(`game:${JSON.stringify({ ...state(), events: [{ type: "explosion" }] })}`),
@@ -162,20 +188,36 @@ describe("message validation", () => {
 
   test("requires a result payload once the round is over", () => {
     expect(
-      parseAppMessage(
-        `game:${JSON.stringify({ ...state(), phase: "over", result: null })}`,
-      ),
+      parseAppMessage(`game:${JSON.stringify({ ...state(), phase: "over", result: null })}`),
     ).toBeNull();
     expect(
       parseAppMessage(
         `game:${JSON.stringify({
           ...state(),
           phase: "over",
-          lives: 0,
-          result: { score: 120, level: 2, best: 120, isRecord: true, medal: "🥇" },
+          lives: [0, 3],
+          result: {
+            scores: [120, 80],
+            lives: [0, 3],
+            winner: 2,
+            level: 2,
+            best: 120,
+            isRecord: true,
+            medals: ["🥈", "🥇"],
+          },
         })}`,
       ),
     ).not.toBeNull();
+    expect(
+      parseAppMessage(
+        `game:${JSON.stringify({
+          ...state(),
+          phase: "over",
+          lives: [0, 3],
+          result: { score: 120, level: 2, best: 120, isRecord: true, medal: "🥇" },
+        })}`,
+      ),
+    ).toBeNull();
   });
 
   test("rejects invalid boards and duplicate roster ids", () => {
@@ -202,13 +244,30 @@ describe("message validation", () => {
     expect(parseAppMessage(`game:${JSON.stringify(room)}`)).toBeNull();
   });
 
-  test("round-trips actions and ignores unknown shapes", () => {
-    const raw = encodeAction(7, "MOVE", 123.5);
-    const parsed = parseAppMessage(raw);
+  test("round-trips seat-aware actions and rejects moves without a seat", () => {
+    const parsed = parseAppMessage(encodeAction(7, "MOVE", 123.5, 2));
     expect(parsed?.kind).toBe("ACTION");
-    expect(parsed && "type" in parsed && parsed.type).toBe("MOVE");
-    expect(parseAppMessage("game:{\"kind\":\"ACTION\",\"v\":1,\"epoch\":1,\"type\":\"MOVE\"}"))
-      .toBeNull();
+    if (parsed?.kind !== "ACTION") throw new Error("expected an action");
+    expect(parsed.type).toBe("MOVE");
+    expect(parsed.seat).toBe(2);
+    expect(parsed.x).toBe(123.5);
+
+    expect(
+      parseAppMessage(
+        `game:${JSON.stringify({ kind: "ACTION", v: 1, epoch: 1, type: "MOVE", x: 123.5 })}`,
+      ),
+    ).toBeNull();
+    expect(
+      parseAppMessage(`game:${JSON.stringify({ kind: "ACTION", v: 1, epoch: 1, type: "LAUNCH" })}`),
+    ).toBeNull();
+    expect(
+      parseAppMessage(
+        `game:${JSON.stringify({ kind: "ACTION", v: 1, epoch: 1, type: "MOVE", x: 100, seat: 3 })}`,
+      ),
+    ).toBeNull();
+    expect(
+      parseAppMessage(`game:${JSON.stringify({ kind: "ACTION", v: 1, epoch: 1, type: "CONTINUE" })}`),
+    ).not.toBeNull();
     expect(parseAppMessage("hello")).toBeNull();
   });
 });

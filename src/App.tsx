@@ -200,7 +200,7 @@ function App() {
     try {
       window.Free4Talk().sendTcpMessage(
         ownerId,
-        encodeAction(epochRef.current, action.type, action.x),
+        encodeAction(epochRef.current, action.type, action.x, action.seat),
       );
     } catch {
       // Drop the action if the room is closing.
@@ -227,10 +227,21 @@ function App() {
         toLobby();
         break;
       case "MOVE":
-      case "LAUNCH":
-      case "CONTINUE":
+      case "LAUNCH": {
+        const senderSeat =
+          roster.seat1 === from ? 1 : roster.seat2 === from ? 2 : null;
+        if (senderSeat === null) break;
+        if (action.seat !== senderSeat) break;
         gameRef.current?.applyAction(action);
         break;
+      }
+      case "CONTINUE": {
+        const senderSeat =
+          roster.seat1 === from ? 1 : roster.seat2 === from ? 2 : null;
+        if (senderSeat === null) break;
+        gameRef.current?.applyAction(action);
+        break;
+      }
       default:
         break;
     }
@@ -440,7 +451,7 @@ function App() {
         onLeave={toLobby}
         onRestart={restartGame}
       />
-      <div className="footer">Made by Aurtho · v1.2.0</div>
+      <div className="footer">Made by Aurtho · v1.3.0</div>
     </>
   );
 }

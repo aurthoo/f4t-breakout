@@ -18,16 +18,23 @@ on `http://localhost:6969`, so both servers are needed.
    the foreground, and use the in-app buttons in both frames.
 
 The top bar also has synthetic action buttons (owner/guest ready, start,
-restart) for quick protocol checks; the in-app buttons are the real UI.
+restart, owner/guest launch, owner/guest move) for quick protocol checks; the
+in-app buttons are the real UI.
 
 ## What to watch
 
 - Lobby: both seats render, `0/2` blocks START, both ready shows `2/2`, then the
   game starts on both sides.
+- Two entities: after both launch, the published state has `paddles` and `balls`
+  arrays of two, with separate `scores`/`lives`. Owner launch starts seat 1,
+  guest launch starts seat 2.
+- Owner move (seat 1) should change `paddles[0]` and leave `paddles[1]`;
+  guest move (seat 2) should change `paddles[1]` and leave `paddles[0]`.
+  Both clients should show the same two-player HUD (two score/lives panels).
 - Stats: `STATE` rate/bytes, `BOARD` only when the brick set changes, `ACTION`
   MOVE rate while a key is held (~30 Hz cap).
-- After a launch, both HUDs should show the same score/lives; a brick break
-  should produce a state with `boardRev` incremented and the board attached.
+- A brick break should produce a state with `boardRev` incremented and the board
+  attached; `scores` should split per seat.
 - Bring the tab to foreground: rAF is throttled when the document is hidden, which
   looks like a stalled game but is a browser visibility artifact.
 

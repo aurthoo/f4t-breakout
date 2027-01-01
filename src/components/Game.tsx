@@ -17,6 +17,7 @@ import {
   PADDLE_Y,
   TOP_H,
   W,
+  clampSeatPaddle,
   createWorld,
   launch,
   prepareServe,
@@ -28,6 +29,7 @@ import {
   type GamePhase,
   type GameResult,
   type InputState,
+  type Seat,
 } from "../utils/breakout";
 import { useGameStore } from "../store/gameStore";
 import {
@@ -41,6 +43,7 @@ import {
 export interface GameAction {
   type: ActionType;
   x?: number;
+  seat?: 1 | 2;
 }
 
 export interface GameHandle {
@@ -64,9 +67,6 @@ interface GameProps {
   onLeave: () => void;
   onRestart: () => void;
 }
-
-const clampPaddle = (x: number): number =>
-  Math.max(PLAY_L, Math.min(PLAY_R - PADDLE_W, x));
 
 function roundedRect(
   ctx: CanvasRenderingContext2D,
@@ -117,7 +117,12 @@ function createBackground(dpr: number): HTMLCanvasElement {
   return canvas;
 }
 
-function createBallSprite(): HTMLCanvasElement {
+const OWNER_COLOR = "#4db6ac";
+const GUEST_COLOR = "#ff8a65";
+const OWNER_RGB = "77, 182, 172";
+const GUEST_RGB = "255, 138, 101";
+
+function createBallSprite(color: string): HTMLCanvasElement {
   const size = (BALL_R + 12) * 2;
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -127,18 +132,22 @@ function createBallSprite(): HTMLCanvasElement {
 
   const cx = size / 2;
   const cy = size / 2;
-  ctx.fillStyle = "rgba(255,255,255,.22)";
+  ctx.fillStyle = `${color}38`;
   ctx.beginPath();
   ctx.arc(cx, cy, BALL_R + 10, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = "#fff";
+  ctx.fillStyle = color;
   ctx.beginPath();
   ctx.arc(cx, cy, BALL_R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.85)";
+  ctx.beginPath();
+  ctx.arc(cx - 2, cy - 2, BALL_R * 0.45, 0, Math.PI * 2);
   ctx.fill();
   return canvas;
 }
 
-function createPaddleSprite(): HTMLCanvasElement {
+function createPaddleSprite(color: string): HTMLCanvasElement {
   const width = PADDLE_W + 24;
   const height = 14 + 24;
   const canvas = document.createElement("canvas");
@@ -147,12 +156,16 @@ function createPaddleSprite(): HTMLCanvasElement {
   const ctx = canvas.getContext("2d");
   if (!ctx) return canvas;
 
-  ctx.fillStyle = "rgba(255,215,110,.18)";
-  roundedRect(ctx, 10, 10, PADDLE_W + 4, 14 + 4, 9);
+  ctx.fillStyle = `${color}33`;
+  roundedRect(ctx, 10, 10, PADDLE_W + 4, 18, 9);
   ctx.fill();
 
-  ctx.fillStyle = "#f0f4f8";
+  ctx.fillStyle = color;
   roundedRect(ctx, 12, 12, PADDLE_W, 14, 7);
+  ctx.fill();
+
+  ctx.fillStyle = "rgba(255,255,255,.75)";
+  roundedRect(ctx, 14, 14, PADDLE_W - 8, 3, 2);
   ctx.fill();
   return canvas;
 }
@@ -161,8 +174,8 @@ function drawBreakout(
   ctx: CanvasRenderingContext2D,
   world: BreakoutWorld,
   background: HTMLCanvasElement,
-  ballSprite: HTMLCanvasElement,
-  paddleSprite: HTMLCanvasElement,
+  ballSprites: [HTMLCanvasElement, HTMLCanvasElement],
+  paddleSprites: [HTMLCanvasElement, HTMLCanvasElement],
 ): void {
   ctx.drawImage(background, 0, 0, W, H);
 
@@ -176,29 +189,35 @@ function drawBreakout(
     ctx.fill();
   }
 
-  ctx.drawImage(
-    paddleSprite,
-    world.paddle.x - 12,
-    PADDLE_Y - 12,
-    PADDLE_W + 24,
-    38,
-  );
-
-  for (const point of world.trail) {
-    ctx.fillStyle = `rgba(255,215,110,${point.life * 0.35})`;
-    ctx.beginPath();
-    ctx.arc(point.x, point.y, BALL_R * point.life * 0.8, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
   const ballSize = (BALL_R + 12) * 2;
-  ctx.drawImage(
-    ballSprite,
-    world.ball.x - BALL_R - 12,
-    world.ball.y - BALL_R - 12,
-    ballSize,
-    ballSize,
-  );
+  for (let seat = 0; seat < 2; seat += 1) {
+    const paddle = world.paddles[seat];
+    ctx.drawImage(
+      paddleSprites[seat],
+      paddle.x - 12,
+      PADDLE_Y - 12,
+      PADDLE_W + 24,
+      38,
+    );
+
+    const trail = world.trails[seat];
+    const rgb = seat === 0 ? OWNER_RGB : GUEST_RGB;
+    for (const point of trail) {
+      ctx.fillStyle = `rgba(${rgb},${point.life * 0.35})`;
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, BALL_R * point.life * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const ball = world.balls[seat];
+    ctx.drawImage(
+      ballSprites[seat],
+      ball.x - BALL_R - 12,
+      ball.y - BALL_R - 12,
+      ballSize,
+      ballSize,
+    );
+  }
 
   for (const particle of world.particles) {
     ctx.globalAlpha = Math.max(0, particle.life);
@@ -208,10 +227,14 @@ function drawBreakout(
   }
 
   if (world.phase === "serve") {
-    ctx.fillStyle = "rgba(255,255,255,.7)";
+    ctx.fillStyle = "rgba(255,255,255,.72)";
     ctx.font = "600 13px -apple-system, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("CLICK OR PRESS SPACE TO LAUNCH", W / 2, PADDLE_Y - 36);
+    ctx.fillText("CLICK OR PRESS SPACE TO LAUNCH YOUR BALL", W / 2, PADDLE_Y - 52);
+    ctx.fillStyle = "rgba(255,255,255,.85)";
+    ctx.font = "700 12px -apple-system, sans-serif";
+    ctx.fillText("1", world.paddles[0].x + PADDLE_W / 2, PADDLE_Y - 22);
+    ctx.fillText("2", world.paddles[1].x + PADDLE_W / 2, PADDLE_Y - 22);
   }
 }
 
@@ -233,7 +256,7 @@ export default function Game({
   const worldRef = useRef<BreakoutWorld | null>(null);
   const displayRef = useRef<BreakoutWorld | null>(null);
   const keysRef = useRef<InputState>({ left: false, right: false });
-  const predictedXRef = useRef(0);
+  const predictedPaddleXRef = useRef(0);
   const lastInputRef = useRef(0);
   const lastMoveSentRef = useRef(0);
   const lastEpochRef = useRef<number | null>(null);
@@ -247,8 +270,15 @@ export default function Game({
   const copyTimeoutRef = useRef<number | null>(null);
 
   const best = useGameStore((state) => state.best);
+  const setBest = useGameStore((state) => state.setBest);
   const muted = useGameStore((state) => state.muted);
   const toggleMuted = useGameStore((state) => state.toggleMuted);
+
+  const localSeat: 0 | 1 | -1 = isOwner
+    ? 0
+    : roster.seat2 === me.id
+      ? 1
+      : -1;
 
   const bestRef = useRef(best);
   const mutedRef = useRef(muted);
@@ -267,9 +297,19 @@ export default function Game({
   }>({ phase: "ready", result: null, level: 1, waiting: true });
   const [copied, setCopied] = useState(false);
 
-  const scoreRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!view.result || localSeat < 0) return;
+    const index = localSeat === 1 ? 1 : 0;
+    if (view.result.scores[index] > best) {
+      setBest(view.result.scores[index]);
+    }
+  }, [view.result, localSeat, best, setBest]);
+
+  const score0Ref = useRef<HTMLSpanElement>(null);
+  const lives0Ref = useRef<HTMLSpanElement>(null);
+  const score1Ref = useRef<HTMLSpanElement>(null);
+  const lives1Ref = useRef<HTMLSpanElement>(null);
   const levelRef = useRef<HTMLSpanElement>(null);
-  const livesRef = useRef<HTMLSpanElement>(null);
 
   const propsRef = useRef(
     {
@@ -392,10 +432,10 @@ export default function Game({
       kind: "STATE",
       v: 1,
       phase: world.phase,
-      paddleX: world.paddle.x,
-      ball: { ...world.ball },
-      score: world.score,
-      lives: world.lives,
+      paddles: [world.paddles[0], world.paddles[1]],
+      balls: [world.balls[0], world.balls[1]],
+      scores: [world.scores[0], world.scores[1]],
+      lives: [world.lives[0], world.lives[1]],
       level: world.level,
       best: world.best,
       result: resultRef.current,
@@ -406,33 +446,45 @@ export default function Game({
   }, []);
 
   const applyAction = useCallback(
-  (action: GameAction) => {
-    const props = propsRef.current;
-    if (!props.isOwner) return;
-    const world = worldRef.current;
-    if (!world || world.phase === "over") return;
-    if (action.type === "MOVE" && Number.isFinite(action.x)) {
-      if (world.phase === "serve" || world.phase === "playing") {
-        world.paddle.x = clampPaddle(action.x!);
-        world.paddle.vx = 0;
-      }
-      // The owner loop publishes on its normal cadence; no need to flood.
-      return;
-    } else if (action.type === "LAUNCH") {
-      if (world.phase === "serve") {
-        launch(world);
-        playEvent({ type: "paddle" });
-        publishNow();
-      }
-    } else if (action.type === "CONTINUE") {
-      if (world.phase === "levelup") {
-        prepareServe(world);
-        publishNow();
-      }
-    }
-  },
-  [playEvent, publishNow],
-);
+      (action: GameAction) => {
+        const props = propsRef.current;
+        if (!props.isOwner) return;
+        const world = worldRef.current;
+        if (!world || world.phase === "over") return;
+
+        if (
+          action.type === "MOVE" &&
+          action.seat !== undefined &&
+          typeof action.x === "number"
+        ) {
+          if (world.phase === "serve" || world.phase === "playing") {
+            const paddle =
+              action.seat === 1 ? world.paddles[0] : world.paddles[1];
+            paddle.x = clampSeatPaddle(action.seat, action.x);
+            paddle.vx = 0;
+          }
+          // The owner loop publishes on its normal cadence; no need to flood.
+          return;
+        }
+
+        if (action.type === "LAUNCH" && action.seat) {
+          if (world.phase === "serve" || world.phase === "playing") {
+            launch(world, action.seat);
+            playEvent({ type: "paddle", seat: action.seat });
+            publishNow();
+          }
+          return;
+        }
+
+        if (action.type === "CONTINUE") {
+          if (world.phase === "levelup") {
+            prepareServe(world);
+            publishNow();
+          }
+        }
+      },
+      [playEvent, publishNow],
+    );
 
 const resync = useCallback(() => {
   if (!propsRef.current.isOwner) return;
@@ -476,25 +528,46 @@ useEffect(() => {
     const world = displayRef.current;
     if (!world) return;
     world.phase = state.phase;
-    world.paddle.x = state.paddleX;
-    world.paddle.vx = 0;
-    world.ball = { ...state.ball };
-    world.score = state.score;
-    world.lives = state.lives;
+    world.paddles[0] = { ...state.paddles[0], vx: 0 };
+    world.paddles[1] = { ...state.paddles[1], vx: 0 };
+    world.balls[0] = { ...state.balls[0] };
+    world.balls[1] = { ...state.balls[1] };
+    world.scores = [state.scores[0], state.scores[1]];
+    world.lives = [state.lives[0], state.lives[1]];
     world.level = state.level;
     world.best = state.best;
+    world.winner = state.result?.winner ?? null;
     if (state.board) world.bricks = state.board;
     else if (boardRef.current) world.bricks = boardRef.current;
-    world.trail.push({ x: world.ball.x, y: world.ball.y, life: 1 });
-    if (world.trail.length > 14) world.trail.shift();
+    world.trails[0] = [{ x: world.balls[0].x, y: world.balls[0].y, life: 1 }];
+    world.trails[1] = [{ x: world.balls[1].x, y: world.balls[1].y, life: 1 }];
   }, [boardRef]);
 
   const shareScore = useCallback(async () => {
+    const props = propsRef.current;
+    const result = props.isOwner
+      ? resultRef.current
+      : props.stateRef.current?.result;
     const world = worldRef.current;
-    const state = stateRef.current;
-    const score = world?.score ?? state?.score ?? 0;
-    const level = world?.level ?? state?.level ?? 1;
-    const text = `Breakout — ${score} points (Level ${level})\n${window.location.href}`;
+    const state = props.stateRef.current;
+    const scores =
+      result?.scores ??
+      [
+        world?.scores[0] ?? state?.scores[0] ?? 0,
+        world?.scores[1] ?? state?.scores[1] ?? 0,
+      ];
+    const level = result?.level ?? world?.level ?? state?.level ?? 1;
+    const winner =
+      result?.winner === 1
+        ? "Player 1 wins"
+        : result?.winner === 2
+          ? "Player 2 wins"
+          : result?.winner === "draw"
+            ? "Draw"
+            : "";
+    const text = `Breakout — ${scores[0]} – ${scores[1]} (Level ${level}${
+      winner ? `, ${winner}` : ""
+    })\n${window.location.href}`;
 
     const done = () => {
       setCopied(true);
@@ -530,7 +603,7 @@ useEffect(() => {
     } catch {
       fallback();
     }
-  }, [stateRef]);
+  }, []);
 
   const pointerX = (clientX: number): number => {
     const canvas = canvasRef.current;
@@ -540,11 +613,11 @@ useEffect(() => {
   };
 
   const sendMove = useCallback(
-    (x: number) => {
+    (x: number, seat: Seat) => {
       const now = performance.now();
       if (now - lastMoveSentRef.current < 1000 / 30) return;
       lastMoveSentRef.current = now;
-      sendAction({ type: "MOVE", x });
+      sendAction({ type: "MOVE", x, seat });
     },
     [sendAction],
   );
@@ -557,22 +630,26 @@ useEffect(() => {
 
     if (props.isOwner) {
       if (world.phase !== "serve" && world.phase !== "playing") return;
-      world.paddle.x = clampPaddle(pointerX(event.clientX) - PADDLE_W / 2);
-      world.paddle.vx = 0;
+      world.paddles[0].x = clampSeatPaddle(
+        1,
+        pointerX(event.clientX) - PADDLE_W / 2,
+      );
+      world.paddles[0].vx = 0;
       return;
     }
+
+    const seat: Seat | null =
+      props.roster.seat2 === props.me.id ? 2 : null;
+    if (!seat) return;
 
     const state = props.stateRef.current;
     if (!state) return;
     if (state.phase !== "serve" && state.phase !== "playing") return;
-    const isPlayer =
-      props.roster.seat1 === props.me.id || props.roster.seat2 === props.me.id;
-    if (!isPlayer) return;
 
-    const x = clampPaddle(pointerX(event.clientX) - PADDLE_W / 2);
-    predictedXRef.current = x;
+    const x = clampSeatPaddle(seat, pointerX(event.clientX) - PADDLE_W / 2);
+    predictedPaddleXRef.current = x;
     lastInputRef.current = performance.now();
-    sendMove(x);
+    sendMove(x, seat);
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -582,12 +659,15 @@ useEffect(() => {
 
     if (props.isOwner) {
       if (world.phase === "serve") {
-        launch(world);
-        playEvent({ type: "paddle" });
+        launch(world, 1);
+        playEvent({ type: "paddle", seat: 1 });
         publishNow();
       } else if (world.phase === "playing") {
-        world.paddle.x = clampPaddle(pointerX(event.clientX) - PADDLE_W / 2);
-        world.paddle.vx = 0;
+        world.paddles[0].x = clampSeatPaddle(
+          1,
+          pointerX(event.clientX) - PADDLE_W / 2,
+        );
+        world.paddles[0].vx = 0;
       } else if (world.phase === "levelup") {
         prepareServe(world);
         publishNow();
@@ -597,17 +677,16 @@ useEffect(() => {
 
     const state = props.stateRef.current;
     if (!state) return;
-    const isPlayer =
-      props.roster.seat1 === props.me.id || props.roster.seat2 === props.me.id;
-    if (!isPlayer) return;
+    const seat: Seat | null = props.roster.seat2 === props.me.id ? 2 : null;
+    if (!seat) return;
 
     if (state.phase === "serve") {
-      sendAction({ type: "LAUNCH" });
+      sendAction({ type: "LAUNCH", seat });
     } else if (state.phase === "playing") {
-      const x = clampPaddle(pointerX(event.clientX) - PADDLE_W / 2);
-      predictedXRef.current = x;
+      const x = clampSeatPaddle(seat, pointerX(event.clientX) - PADDLE_W / 2);
+      predictedPaddleXRef.current = x;
       lastInputRef.current = performance.now();
-      sendMove(x);
+      sendMove(x, seat);
     } else if (state.phase === "levelup") {
       sendAction({ type: "CONTINUE" });
     }
@@ -634,8 +713,8 @@ useEffect(() => {
 
       if (props.isOwner) {
         if (world.phase === "serve") {
-          launch(world);
-          playEvent({ type: "paddle" });
+          launch(world, 1);
+          playEvent({ type: "paddle", seat: 1 });
           publishNow();
         } else if (world.phase === "levelup") {
           prepareServe(world);
@@ -646,8 +725,10 @@ useEffect(() => {
       } else {
         const state = props.stateRef.current;
         if (!state) return;
+        const seat: Seat | null = props.roster.seat2 === props.me.id ? 2 : null;
+        if (!seat) return;
         if (state.phase === "serve") {
-          props.sendAction({ type: "LAUNCH" });
+          props.sendAction({ type: "LAUNCH", seat });
         } else if (state.phase === "levelup") {
           props.sendAction({ type: "CONTINUE" });
         }
@@ -683,8 +764,14 @@ useEffect(() => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const background = createBackground(dpr);
-    const ballSprite = createBallSprite();
-    const paddleSprite = createPaddleSprite();
+    const ballSprites: [HTMLCanvasElement, HTMLCanvasElement] = [
+      createBallSprite(OWNER_COLOR),
+      createBallSprite(GUEST_COLOR),
+    ];
+    const paddleSprites: [HTMLCanvasElement, HTMLCanvasElement] = [
+      createPaddleSprite(OWNER_COLOR),
+      createPaddleSprite(GUEST_COLOR),
+    ];
 
     if (!worldRef.current) worldRef.current = createWorld(bestRef.current);
     if (!displayRef.current) displayRef.current = createWorld(bestRef.current);
@@ -707,7 +794,10 @@ useEffect(() => {
 
       if (props.isOwner) {
         if (props.roomPhase !== "paused") {
-          const { events, result } = step(world, dt, keysRef.current);
+          const { events, result } = step(world, dt, [
+            keysRef.current,
+            { left: false, right: false },
+          ]);
           for (const event of events) {
             pendingEventsRef.current.push(event);
             playEvent(event);
@@ -745,28 +835,43 @@ useEffect(() => {
           syncDisplay(state);
 
           const now = performance.now();
-          const isPlayer =
-            props.roster.seat1 === props.me.id || props.roster.seat2 === props.me.id;
+          const seat: 0 | 1 | null =
+            props.roster.seat2 === props.me.id ? 1 : null;
           const inputFresh = now - lastInputRef.current < 220;
           const keys = keysRef.current;
-          if (isPlayer && (state.phase === "playing" || state.phase === "serve") && (keys.left || keys.right)) {
-            if (!inputFresh) predictedXRef.current = state.paddleX;
+          if (
+            seat !== null &&
+            (state.phase === "playing" || state.phase === "serve") &&
+            (keys.left || keys.right)
+          ) {
+            if (!inputFresh) predictedPaddleXRef.current = state.paddles[seat].x;
             if (keys.left) {
-              predictedXRef.current = clampPaddle(predictedXRef.current - 9 * dt);
+              predictedPaddleXRef.current = clampSeatPaddle(
+                (seat + 1) as Seat,
+                predictedPaddleXRef.current - 9 * dt,
+              );
             }
             if (keys.right) {
-              predictedXRef.current = clampPaddle(predictedXRef.current + 9 * dt);
+              predictedPaddleXRef.current = clampSeatPaddle(
+                (seat + 1) as Seat,
+                predictedPaddleXRef.current + 9 * dt,
+              );
             }
             lastInputRef.current = now;
             if (now - lastMoveSentRef.current > 1000 / 30) {
               lastMoveSentRef.current = now;
-              props.sendAction({ type: "MOVE", x: predictedXRef.current });
+              props.sendAction({
+                type: "MOVE",
+                x: predictedPaddleXRef.current,
+                seat: (seat + 1) as Seat,
+              });
             }
-            displayRef.current!.paddle.x = predictedXRef.current;
-          } else if (inputFresh) {
-            displayRef.current!.paddle.x = predictedXRef.current;
-          } else {
-            predictedXRef.current = state.paddleX;
+            displayRef.current!.paddles[seat].x = predictedPaddleXRef.current;
+          } else if (seat !== null && inputFresh) {
+            displayRef.current!.paddles[seat].x = predictedPaddleXRef.current;
+          } else if (seat !== null) {
+            predictedPaddleXRef.current = state.paddles[seat].x;
+            displayRef.current!.paddles[seat].x = predictedPaddleXRef.current;
           }
 
           if (state.rev !== lastPlayedRevRef.current) {
@@ -781,17 +886,23 @@ useEffect(() => {
       }
 
       const drawWorld = props.isOwner ? world : displayRef.current;
-      if (drawWorld) drawBreakout(ctx, drawWorld, background, ballSprite, paddleSprite);
+      if (drawWorld) {
+        drawBreakout(ctx, drawWorld, background, ballSprites, paddleSprites);
+      }
 
-      const score = scoreRef.current;
+      const score0 = score0Ref.current;
+      const score1 = score1Ref.current;
+      const lives0 = lives0Ref.current;
+      const lives1 = lives1Ref.current;
       const level = levelRef.current;
-      const lives = livesRef.current;
-      if (score && score.textContent !== String(drawWorld?.score ?? 0))
-        score.textContent = String(drawWorld?.score ?? 0);
-      if (level && level.textContent !== String(drawWorld?.level ?? 1))
-        level.textContent = String(drawWorld?.level ?? 1);
-      if (lives && lives.textContent !== "❤".repeat(Math.max(0, drawWorld?.lives ?? 0)))
-        lives.textContent = "❤".repeat(Math.max(0, drawWorld?.lives ?? 0));
+      const setText = (node: HTMLSpanElement | null, value: string): void => {
+        if (node && node.textContent !== value) node.textContent = value;
+      };
+      setText(score0, String(drawWorld?.scores[0] ?? 0));
+      setText(score1, String(drawWorld?.scores[1] ?? 0));
+      setText(lives0, "❤".repeat(Math.max(0, drawWorld?.lives[0] ?? 0)));
+      setText(lives1, "❤".repeat(Math.max(0, drawWorld?.lives[1] ?? 0)));
+      setText(level, String(drawWorld?.level ?? 1));
     };
 
     raf = requestAnimationFrame(loop);
@@ -821,17 +932,21 @@ useEffect(() => {
       <canvas ref={canvasRef} width={W} height={H} />
 
       <div className="hud">
-        <div className="hud-item">
-          <small>SCORE</small>
-          <span ref={scoreRef}>0</span>
+        <div className={`hud-player${localSeat === 0 ? " is-local" : ""}`}>
+          <small>{localSeat === 0 ? "YOU" : localSeat === -1 ? "PLAYER 1" : "OPPONENT"}</small>
+          <span className="hud-dot owner" aria-hidden="true" />
+          <span ref={score0Ref}>0</span>
+          <span ref={lives0Ref}>{"❤".repeat(3)}</span>
         </div>
-        <div className="hud-item">
+        <div className="hud-level">
           <small>LEVEL</small>
           <span ref={levelRef}>1</span>
         </div>
-        <div className="hud-item">
-          <small>LIVES</small>
-          <span ref={livesRef}>{"❤".repeat(3)}</span>
+        <div className={`hud-player${localSeat === 1 ? " is-local" : ""}`}>
+          <small>{localSeat === 1 ? "YOU" : localSeat === -1 ? "PLAYER 2" : "OPPONENT"}</small>
+          <span className="hud-dot guest" aria-hidden="true" />
+          <span ref={score1Ref}>0</span>
+          <span ref={lives1Ref}>{"❤".repeat(3)}</span>
         </div>
       </div>
 
@@ -897,7 +1012,10 @@ useEffect(() => {
           <div className="title" style={{ fontSize: 30 }}>
             LEVEL {view.level}
           </div>
-          <div className="tip">Ball gets faster. Bricks get tougher.</div>
+          <div className="tip">
+            Bricks cleared — both balls return to serve. Either player can
+            continue.
+          </div>
           <div className="btn-row">
             <button
               className="btn-primary"
@@ -923,10 +1041,52 @@ useEffect(() => {
 
       {showOver && view.result && (
         <div className="overlay">
-          <div className="medal">{view.result.medal}</div>
-          <div className="score-final">{view.result.score}</div>
-          {view.result.isRecord && <div className="new-record">🏆 NEW RECORD!</div>}
-          <div className="best">Best: {view.result.best}</div>
+          <div className="medal">
+            {view.result.winner === "draw"
+              ? "🤝"
+              : view.result.medals[view.result.winner === 1 ? 0 : 1]}
+          </div>
+          <div className="title" style={{ fontSize: 30 }}>
+            {view.result.winner === "draw"
+              ? "DRAW"
+              : view.result.winner === 1
+                ? localSeat === 0
+                  ? "YOU WIN"
+                  : "PLAYER 1 WINS"
+                : localSeat === 1
+                  ? "YOU WIN"
+                  : "PLAYER 2 WINS"}
+          </div>
+          <div className="result-players">
+            <div
+              className={`result-player${
+                view.result.winner === 1 ? " is-winner" : ""
+              }`}
+            >
+              <span className="result-tag">
+                {localSeat === 0 ? "YOU" : localSeat === -1 ? "PLAYER 1" : "OPPONENT"}
+              </span>
+              <span className="result-medal">{view.result.medals[0]}</span>
+              <strong>{view.result.scores[0]}</strong>
+              <small>Lives {view.result.lives[0]}</small>
+            </div>
+            <div
+              className={`result-player${
+                view.result.winner === 2 ? " is-winner" : ""
+              }`}
+            >
+              <span className="result-tag">
+                {localSeat === 1 ? "YOU" : localSeat === -1 ? "PLAYER 2" : "OPPONENT"}
+              </span>
+              <span className="result-medal">{view.result.medals[1]}</span>
+              <strong>{view.result.scores[1]}</strong>
+              <small>Lives {view.result.lives[1]}</small>
+            </div>
+          </div>
+          {isOwner && view.result.isRecord && (
+            <div className="new-record">🏆 NEW RECORD!</div>
+          )}
+          <div className="best">Best: {best}</div>
           <div className="btn-row">
             {isOwner && isPlayer ? (
               <>
@@ -938,7 +1098,7 @@ useEffect(() => {
                     onRestart();
                   }}
                 >
-                  PLAY AGAIN
+                  REMATCH
                 </button>
                 <button
                   className="btn-ghost"

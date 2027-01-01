@@ -25,6 +25,8 @@ export const ROW_COLORS = [
   "#4db6ac",
 ] as const;
 
+export type Seat = 1 | 2;
+
 export type GamePhase = "ready" | "serve" | "playing" | "levelup" | "over";
 
 export interface Brick {
@@ -53,42 +55,49 @@ export interface TrailPoint {
 }
 
 export interface Paddle {
+  seat: Seat;
   x: number;
   vx: number;
 }
 
 export interface Ball {
+  seat: Seat;
   x: number;
   y: number;
   vx: number;
   vy: number;
   speed: number;
+  active: boolean;
 }
 
 export interface BreakoutWorld {
   phase: GamePhase;
-  paddle: Paddle;
-  ball: Ball;
+  paddles: [Paddle, Paddle];
+  balls: [Ball, Ball];
   bricks: Brick[];
   particles: Particle[];
-  trail: TrailPoint[];
-  score: number;
-  lives: number;
+  trails: [TrailPoint[], TrailPoint[]];
+  scores: [number, number];
+  lives: [number, number];
   level: number;
   best: number;
+  winner: Seat | "draw" | null;
 }
 
 export interface BreakoutEvent {
-  type: "paddle" | "wall" | "brick" | "lose" | "level";
+  type: "paddle" | "wall" | "brick" | "lose" | "level" | "over";
   row?: number;
+  seat?: Seat;
 }
 
 export interface GameResult {
-  score: number;
+  scores: [number, number];
+  lives: [number, number];
+  winner: Seat | "draw";
   level: number;
   best: number;
   isRecord: boolean;
-  medal: string;
+  medals: [string, string];
 }
 
 export interface InputState {
@@ -116,6 +125,46 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+export function laneWidth(): number {
+  return (PLAY_R - PLAY_L) / 2;
+}
+
+export function paddleBounds(seat: Seat): { min: number; max: number } {
+  const lane = laneWidth();
+  return seat === 1
+    ? { min: PLAY_L, max: PLAY_L + lane - PADDLE_W }
+    : { min: PLAY_L + lane, max: PLAY_R - PADDLE_W };
+}
+
+export function clampSeatPaddle(seat: Seat, x: number): number {
+  const { min, max } = paddleBounds(seat);
+  return clamp(x, min, max);
+}
+
+function paddleIndex(seat: Seat): 0 | 1 {
+  return seat === 1 ? 0 : 1;
+}
+
+function paddleFor(world: BreakoutWorld, seat: Seat): Paddle {
+  return world.paddles[paddleIndex(seat)];
+}
+
+function ballFor(world: BreakoutWorld, seat: Seat): Ball {
+  return world.balls[paddleIndex(seat)];
+}
+
+function resetBall(world: BreakoutWorld, seat: Seat): void {
+  const ball = ballFor(world, seat);
+  const paddle = paddleFor(world, seat);
+  ball.x = paddle.x + PADDLE_W / 2;
+  ball.y = PADDLE_Y - BALL_R - 1;
+  ball.vx = 0;
+  ball.vy = 0;
+  ball.speed = baseSpeed(world.level);
+  ball.active = false;
+  world.trails[paddleIndex(seat)] = [];
+}
+
 export function buildBricks(world: BreakoutWorld): void {
   const rows = rowCount(world.level);
   const bw =
@@ -141,21 +190,46 @@ export function buildBricks(world: BreakoutWorld): void {
 export function createWorld(best = 0): BreakoutWorld {
   const world: BreakoutWorld = {
     phase: "ready",
-    paddle: { x: W / 2 - PADDLE_W / 2, vx: 0 },
-    ball: {
-      x: W / 2,
-      y: PADDLE_Y - BALL_R - 1,
-      vx: 0,
-      vy: 0,
-      speed: baseSpeed(1),
-    },
+    paddles: [
+      {
+        seat: 1,
+        x: paddleBounds(1).min + (laneWidth() - PADDLE_W) / 2,
+        vx: 0,
+      },
+      {
+        seat: 2,
+        x: paddleBounds(2).min + (laneWidth() - PADDLE_W) / 2,
+        vx: 0,
+      },
+    ],
+    balls: [
+      {
+        seat: 1,
+        x: paddleBounds(1).min + (laneWidth() - PADDLE_W) / 2 + PADDLE_W / 2,
+        y: PADDLE_Y - BALL_R - 1,
+        vx: 0,
+        vy: 0,
+        speed: baseSpeed(1),
+        active: false,
+      },
+      {
+        seat: 2,
+        x: paddleBounds(2).min + (laneWidth() - PADDLE_W) / 2 + PADDLE_W / 2,
+        y: PADDLE_Y - BALL_R - 1,
+        vx: 0,
+        vy: 0,
+        speed: baseSpeed(1),
+        active: false,
+      },
+    ],
     bricks: [],
     particles: [],
-    trail: [],
-    score: 0,
-    lives: 3,
+    trails: [[], []],
+    scores: [0, 0],
+    lives: [3, 3],
     level: 1,
     best,
+    winner: null,
   };
 
   buildBricks(world);
@@ -168,42 +242,82 @@ export function startWorld(best: number): BreakoutWorld {
   return world;
 }
 
-export function prepareServe(world: BreakoutWorld): void {
-  world.ball.speed = baseSpeed(world.level);
-  world.ball.vx = 0;
-  world.ball.vy = 0;
-  world.ball.x = world.paddle.x + PADDLE_W / 2;
-  world.ball.y = PADDLE_Y - BALL_R - 1;
-  world.phase = "serve";
+export function prepareServe(
+  world: BreakoutWorld,
+  seats: Seat[] = [1, 2],
+): void {
+  for (const seat of seats) resetBall(world, seat);
+
+  const anyActive = world.balls.some((ball) => ball.active);
+  if (seats.length === 2 || !anyActive) world.phase = "serve";
+  else if (world.phase !== "levelup") world.phase = "playing";
 }
 
-export function launch(world: BreakoutWorld): void {
-  if (world.phase !== "serve") return;
+export function launch(world: BreakoutWorld, seat: Seat): void {
+  const ball = ballFor(world, seat);
+  if (ball.active) return;
+  if (world.phase !== "serve" && world.phase !== "playing") return;
 
   const angle = Math.random() * 0.6 - 0.3 - Math.PI / 2;
-  world.ball.vx = Math.cos(angle) * world.ball.speed;
-  world.ball.vy = Math.sin(angle) * world.ball.speed;
-  world.phase = "playing";
+  ball.vx = Math.cos(angle) * ball.speed;
+  ball.vy = Math.sin(angle) * ball.speed;
+  ball.active = true;
+
+  if (world.balls.some((entry) => entry.active)) world.phase = "playing";
 }
 
 export function nextLevel(world: BreakoutWorld): void {
   world.level += 1;
   buildBricks(world);
+  world.trails = [[], []];
+  for (const seat of [1, 2] as const) resetBall(world, seat);
   world.phase = "levelup";
+  world.winner = null;
 }
 
 export function finishGame(world: BreakoutWorld): GameResult {
   world.phase = "over";
 
-  const isRecord = world.score > world.best;
-  if (isRecord) world.best = world.score;
+  let winner: Seat | "draw";
+  if (world.lives[0] <= 0 && world.lives[1] <= 0) {
+    winner =
+      world.scores[0] === world.scores[1]
+        ? "draw"
+        : world.scores[0] > world.scores[1]
+          ? 1
+          : 2;
+  } else if (world.lives[0] <= 0) {
+    winner = 2;
+  } else if (world.lives[1] <= 0) {
+    winner = 1;
+  } else {
+    winner =
+      world.scores[0] === world.scores[1]
+        ? "draw"
+        : world.scores[0] > world.scores[1]
+          ? 1
+          : 2;
+  }
+  world.winner = winner;
+
+  const isRecord = world.scores[0] > world.best;
+  if (isRecord) world.best = world.scores[0];
+
+  const scores: [number, number] = [world.scores[0], world.scores[1]];
+  const lives: [number, number] = [world.lives[0], world.lives[1]];
+  const medals: [string, string] = [
+    medalFor(world.scores[0]),
+    medalFor(world.scores[1]),
+  ];
 
   return {
-    score: world.score,
+    scores,
+    lives,
+    winner,
     level: world.level,
     best: world.best,
     isRecord,
-    medal: medalFor(world.score),
+    medals,
   };
 }
 
@@ -221,25 +335,6 @@ function spawnParticles(world: BreakoutWorld, brick: Brick): void {
   }
 }
 
-function loseLife(
-  world: BreakoutWorld,
-  events: BreakoutEvent[],
-): GameResult | null {
-  world.lives -= 1;
-  events.push({ type: "lose" });
-
-  if (world.lives <= 0) {
-    return finishGame(world);
-  }
-
-  world.ball.vx = 0;
-  world.ball.vy = 0;
-  world.ball.x = world.paddle.x + PADDLE_W / 2;
-  world.ball.y = PADDLE_Y - BALL_R - 1;
-  world.phase = "serve";
-  return null;
-}
-
 function updateEffects(world: BreakoutWorld, dt: number): void {
   for (let i = world.particles.length - 1; i >= 0; i--) {
     const particle = world.particles[i];
@@ -250,17 +345,89 @@ function updateEffects(world: BreakoutWorld, dt: number): void {
     if (particle.life <= 0) world.particles.splice(i, 1);
   }
 
-  for (let i = world.trail.length - 1; i >= 0; i--) {
-    const point = world.trail[i];
-    point.life -= 0.08 * dt;
-    if (point.life <= 0) world.trail.splice(i, 1);
+  for (const trail of world.trails) {
+    for (let i = trail.length - 1; i >= 0; i--) {
+      const point = trail[i];
+      point.life -= 0.08 * dt;
+      if (point.life <= 0) trail.splice(i, 1);
+    }
+  }
+}
+
+function collideWithPaddle(
+  world: BreakoutWorld,
+  ball: Ball,
+  seat: Seat,
+  events: BreakoutEvent[],
+): void {
+  const paddle = paddleFor(world, seat);
+
+  if (
+    ball.vy > 0 &&
+    ball.y + BALL_R >= PADDLE_Y &&
+    ball.y + BALL_R <= PADDLE_Y + PADDLE_H + 10 &&
+    ball.x >= paddle.x - BALL_R &&
+    ball.x <= paddle.x + PADDLE_W + BALL_R
+  ) {
+    const off = clamp(
+      (ball.x - (paddle.x + PADDLE_W / 2)) / (PADDLE_W / 2),
+      -1,
+      1,
+    );
+    const angle = off * 1.05;
+    const speed = Math.min(
+      ball.speed + Math.abs(paddle.vx) * 0.12,
+      12,
+    );
+    ball.vx = Math.sin(angle) * speed;
+    ball.vy = -Math.cos(angle) * speed;
+    ball.y = PADDLE_Y - BALL_R;
+    events.push({ type: "paddle", seat });
+  }
+}
+
+function collideWithBricks(
+  world: BreakoutWorld,
+  ball: Ball,
+  seat: Seat,
+  events: BreakoutEvent[],
+): void {
+  for (const brick of world.bricks) {
+    if (!brick.alive) continue;
+
+    const hit =
+      ball.x + BALL_R > brick.x &&
+      ball.x - BALL_R < brick.x + brick.w &&
+      ball.y + BALL_R > brick.y &&
+      ball.y - BALL_R < brick.y + brick.h;
+
+    if (!hit) continue;
+
+    brick.alive = false;
+
+    const px = Math.min(
+      ball.x + BALL_R - brick.x,
+      brick.x + brick.w - (ball.x - BALL_R),
+    );
+    const py = Math.min(
+      ball.y + BALL_R - brick.y,
+      brick.y + brick.h - (ball.y - BALL_R),
+    );
+
+    if (px < py) ball.vx = -ball.vx;
+    else ball.vy = -ball.vy;
+
+    world.scores[paddleIndex(seat)] += (5 - brick.row) * 10 + 10;
+    events.push({ type: "brick", row: brick.row, seat });
+    spawnParticles(world, brick);
+    break;
   }
 }
 
 export function step(
   world: BreakoutWorld,
   dt: number,
-  input: InputState,
+  inputs: [InputState, InputState],
 ): { events: BreakoutEvent[]; result: GameResult | null } {
   const events: BreakoutEvent[] = [];
 
@@ -273,101 +440,65 @@ export function step(
     return { events, result: null };
   }
 
-  if (world.phase === "serve" || world.phase === "playing") {
+  for (const seat of [1, 2] as const) {
+    const input = inputs[paddleIndex(seat)];
     let kx = 0;
     if (input.left) kx -= 9 * dt;
     if (input.right) kx += 9 * dt;
+
+    const paddle = paddleFor(world, seat);
     if (kx !== 0) {
-      world.paddle.vx = kx;
-      world.paddle.x = clamp(
-        world.paddle.x + kx,
-        PLAY_L,
-        PLAY_R - PADDLE_W,
-      );
+      paddle.vx = kx;
+      paddle.x = clampSeatPaddle(seat, paddle.x + kx);
+    } else {
+      paddle.vx = 0;
     }
   }
 
   if (world.phase === "serve") {
-    world.ball.x = world.paddle.x + PADDLE_W / 2;
-    world.ball.y = PADDLE_Y - BALL_R - 1;
+    for (const seat of [1, 2] as const) {
+      if (!ballFor(world, seat).active) resetBall(world, seat);
+    }
     updateEffects(world, dt);
     return { events, result: null };
   }
 
-  world.ball.x += world.ball.vx * dt;
-  world.ball.y += world.ball.vy * dt;
+  for (const seat of [1, 2] as const) {
+    const ball = ballFor(world, seat);
+    if (!ball.active) {
+      resetBall(world, seat);
+      continue;
+    }
 
-  world.trail.push({ x: world.ball.x, y: world.ball.y, life: 1 });
-  if (world.trail.length > 14) world.trail.shift();
+    ball.x += ball.vx * dt;
+    ball.y += ball.vy * dt;
+    world.trails[paddleIndex(seat)].push({
+      x: ball.x,
+      y: ball.y,
+      life: 1,
+    });
+    if (world.trails[paddleIndex(seat)].length > 14) {
+      world.trails[paddleIndex(seat)].shift();
+    }
 
-  if (world.ball.x - BALL_R < PLAY_L) {
-    world.ball.x = PLAY_L + BALL_R;
-    world.ball.vx = Math.abs(world.ball.vx);
-    events.push({ type: "wall" });
-  }
-  if (world.ball.x + BALL_R > PLAY_R) {
-    world.ball.x = PLAY_R - BALL_R;
-    world.ball.vx = -Math.abs(world.ball.vx);
-    events.push({ type: "wall" });
-  }
-  if (world.ball.y - BALL_R < PLAY_T) {
-    world.ball.y = PLAY_T + BALL_R;
-    world.ball.vy = Math.abs(world.ball.vy);
-    events.push({ type: "wall" });
-  }
+    if (ball.x - BALL_R < PLAY_L) {
+      ball.x = PLAY_L + BALL_R;
+      ball.vx = Math.abs(ball.vx);
+      events.push({ type: "wall" });
+    }
+    if (ball.x + BALL_R > PLAY_R) {
+      ball.x = PLAY_R - BALL_R;
+      ball.vx = -Math.abs(ball.vx);
+      events.push({ type: "wall" });
+    }
+    if (ball.y - BALL_R < PLAY_T) {
+      ball.y = PLAY_T + BALL_R;
+      ball.vy = Math.abs(ball.vy);
+      events.push({ type: "wall" });
+    }
 
-  if (
-    world.ball.vy > 0 &&
-    world.ball.y + BALL_R >= PADDLE_Y &&
-    world.ball.y + BALL_R <= PADDLE_Y + PADDLE_H + 10 &&
-    world.ball.x >= world.paddle.x - BALL_R &&
-    world.ball.x <= world.paddle.x + PADDLE_W + BALL_R
-  ) {
-    const off = clamp(
-      (world.ball.x - (world.paddle.x + PADDLE_W / 2)) / (PADDLE_W / 2),
-      -1,
-      1,
-    );
-    const angle = off * 1.05;
-    const speed = Math.min(
-      world.ball.speed + Math.abs(world.paddle.vx) * 0.12,
-      12,
-    );
-    world.ball.vx = Math.sin(angle) * speed;
-    world.ball.vy = -Math.cos(angle) * speed;
-    world.ball.y = PADDLE_Y - BALL_R;
-    events.push({ type: "paddle" });
-  }
-
-  for (const brick of world.bricks) {
-    if (!brick.alive) continue;
-
-    const hit =
-      world.ball.x + BALL_R > brick.x &&
-      world.ball.x - BALL_R < brick.x + brick.w &&
-      world.ball.y + BALL_R > brick.y &&
-      world.ball.y - BALL_R < brick.y + brick.h;
-
-    if (!hit) continue;
-
-    brick.alive = false;
-
-    const px = Math.min(
-      world.ball.x + BALL_R - brick.x,
-      brick.x + brick.w - (world.ball.x - BALL_R),
-    );
-    const py = Math.min(
-      world.ball.y + BALL_R - brick.y,
-      brick.y + brick.h - (world.ball.y - BALL_R),
-    );
-
-    if (px < py) world.ball.vx = -world.ball.vx;
-    else world.ball.vy = -world.ball.vy;
-
-    world.score += (5 - brick.row) * 10 + 10;
-    events.push({ type: "brick", row: brick.row });
-    spawnParticles(world, brick);
-    break;
+    collideWithPaddle(world, ball, seat, events);
+    collideWithBricks(world, ball, seat, events);
   }
 
   updateEffects(world, dt);
@@ -383,10 +514,29 @@ export function step(
     return { events, result: null };
   }
 
-  if (world.ball.y - BALL_R > H + 20) {
-    const result = loseLife(world, events);
-    if (result) return { events, result };
+  let ended = false;
+  for (const seat of [1, 2] as const) {
+    const ball = ballFor(world, seat);
+    if (!ball.active) continue;
+    if (ball.y - BALL_R <= H + 20) continue;
+
+    world.lives[paddleIndex(seat)] -= 1;
+    events.push({ type: "lose", seat });
+
+    if (world.lives[paddleIndex(seat)] <= 0) {
+      ball.active = false;
+      ended = true;
+    } else {
+      resetBall(world, seat);
+    }
   }
 
+  if (ended) {
+    return { events, result: finishGame(world) };
+  }
+
+  world.phase = world.balls.some((ball) => ball.active)
+    ? "playing"
+    : "serve";
   return { events, result: null };
 }

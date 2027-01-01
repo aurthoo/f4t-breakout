@@ -1,10 +1,12 @@
 import {
-  PADDLE_W,
-  PLAY_L,
-  PLAY_R,
+  type Ball,
   type Brick,
   type BreakoutEvent,
   type GamePhase,
+  type GameResult,
+  type Paddle,
+  type Seat,
+  paddleBounds,
 } from "./breakout";
 
 export const MESSAGE_PREFIX = "game:";
@@ -32,13 +34,7 @@ export interface Roster {
   seat2: string | null;
 }
 
-export interface GameResultPayload {
-  score: number;
-  level: number;
-  best: number;
-  isRecord: boolean;
-  medal: string;
-}
+export type GameResultPayload = GameResult;
 
 export interface StateMessage {
   kind: "STATE";
@@ -46,10 +42,10 @@ export interface StateMessage {
   epoch: number;
   rev: number;
   phase: GamePhase;
-  paddleX: number;
-  ball: { x: number; y: number; vx: number; vy: number; speed: number };
-  score: number;
-  lives: number;
+  paddles: [Paddle, Paddle];
+  balls: [Ball, Ball];
+  scores: [number, number];
+  lives: [number, number];
   level: number;
   best: number;
   result: GameResultPayload | null;
@@ -97,6 +93,7 @@ export interface ActionMessage {
   epoch: number;
   type: ActionType;
   x?: number;
+  seat?: Seat;
 }
 
 export type AppMessage =
@@ -124,6 +121,7 @@ const EVENT_TYPES: BreakoutEvent["type"][] = [
   "brick",
   "lose",
   "level",
+  "over",
 ];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -138,17 +136,50 @@ const isInt = (
 const isFinite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-const isEnum = <T extends string>(value: unknown, allowed: T[]): value is T =>
-  typeof value === "string" && (allowed as string[]).includes(value);
-
-const isValidResult = (value: unknown): value is GameResultPayload => {
+const isValidResult = (value: unknown): value is GameResult => {
   if (!isRecord(value)) return false;
+  const scores = value.scores;
+  const lives = value.lives;
+  const medals = value.medals;
   return (
-    isInt(value.score, 0) &&
+    Array.isArray(scores) &&
+    scores.length === 2 &&
+    scores.every((score) => isInt(score, 0)) &&
+    Array.isArray(lives) &&
+    lives.length === 2 &&
+    lives.every((life) => isInt(life, 0) && life <= 3) &&
+    (value.winner === 1 || value.winner === 2 || value.winner === "draw") &&
     isInt(value.level, 1) &&
     isInt(value.best, 0) &&
     typeof value.isRecord === "boolean" &&
-    typeof value.medal === "string"
+    Array.isArray(medals) &&
+    medals.length === 2 &&
+    medals.every((medal) => typeof medal === "string")
+  );
+};
+
+const isValidPaddle = (value: unknown): value is Paddle => {
+  if (!isRecord(value)) return false;
+  if (value.seat !== 1 && value.seat !== 2) return false;
+  return (
+    isFinite(value.x) &&
+    isFinite(value.vx) &&
+    value.x >= paddleBounds(value.seat).min - 0.5 &&
+    value.x <= paddleBounds(value.seat).max + 0.5
+  );
+};
+
+const isValidBall = (value: unknown): value is Ball => {
+  if (!isRecord(value)) return false;
+  if (value.seat !== 1 && value.seat !== 2) return false;
+  return (
+    isFinite(value.x) &&
+    isFinite(value.y) &&
+    isFinite(value.vx) &&
+    isFinite(value.vy) &&
+    isFinite(value.speed) &&
+    value.speed > 0 &&
+    typeof value.active === "boolean"
   );
 };
 
@@ -174,36 +205,54 @@ const isValidBoard = (value: unknown): value is Brick[] => {
 const isValidEvent = (value: unknown): value is BreakoutEvent => {
   if (!isRecord(value)) return false;
   if (!isEnum(value.type, EVENT_TYPES)) return false;
-  if (value.row !== undefined && !isInt(value.row, 0)) return false;
+  if (value.row !== undefined && (!isInt(value.row, 0) || value.row > 4))
+    return false;
+  if (value.seat !== undefined && value.seat !== 1 && value.seat !== 2)
+    return false;
   return true;
 };
 
-const isValidBall = (
-  value: unknown,
-): value is { x: number; y: number; vx: number; vy: number; speed: number } => {
-  if (!isRecord(value)) return false;
-  return (
-    isFinite(value.x) &&
-    isFinite(value.y) &&
-    isFinite(value.vx) &&
-    isFinite(value.vy) &&
-    isFinite(value.speed) &&
-    value.speed > 0
-  );
-};
+const isEnum = <T extends string>(value: unknown, allowed: T[]): value is T =>
+  typeof value === "string" && (allowed as string[]).includes(value);
 
 export function isValidState(value: unknown): value is StateMessage {
   if (!isRecord(value)) return false;
   if (value.v !== MESSAGE_VERSION || !isEnum(value.kind, ["STATE"])) return false;
   if (!isInt(value.epoch) || !isInt(value.rev)) return false;
   if (!isEnum(value.phase, GAME_PHASES)) return false;
-  if (!isFinite(value.paddleX)) return false;
-  if (value.paddleX < PLAY_L - 0.5 || value.paddleX > PLAY_R - PADDLE_W + 0.5)
+
+  const paddles = value.paddles;
+  if (!Array.isArray(paddles) || paddles.length !== 2) return false;
+  const [paddle1, paddle2] = paddles;
+  if (!isValidPaddle(paddle1) || !isValidPaddle(paddle2)) return false;
+  if (paddle1.seat !== 1 || paddle2.seat !== 2) return false;
+
+  const balls = value.balls;
+  if (!Array.isArray(balls) || balls.length !== 2) return false;
+  const [ball1, ball2] = balls;
+  if (!isValidBall(ball1) || !isValidBall(ball2)) return false;
+  if (ball1.seat !== 1 || ball2.seat !== 2) return false;
+
+  const scores = value.scores;
+  if (
+    !Array.isArray(scores) ||
+    scores.length !== 2 ||
+    !scores.every((score) => isInt(score, 0))
+  )
     return false;
-  if (!isValidBall(value.ball)) return false;
-  if (!isInt(value.score, 0) || !isInt(value.lives, 0)) return false;
+
+  const lives = value.lives;
+  if (
+    !Array.isArray(lives) ||
+    lives.length !== 2 ||
+    !lives.every((life) => isInt(life, 0) && life <= 3)
+  )
+    return false;
+
   if (!isInt(value.level, 1) || !isInt(value.best, 0)) return false;
-  if (value.lives === 0 && value.phase !== "over") return false;
+  if (lives.some((life) => life === 0) && value.phase !== "over") {
+    return false;
+  }
   if (value.result !== null && !isValidResult(value.result)) return false;
   if (value.phase === "over" && value.result === null) return false;
   if (!Array.isArray(value.events) || !value.events.every(isValidEvent))
@@ -263,7 +312,17 @@ export function isValidAction(value: unknown): value is ActionMessage {
     !isEnum(value.type, ACTION_TYPES)
   )
     return false;
-  if (value.type === "MOVE" && !isFinite(value.x)) return false;
+
+  if (value.type === "MOVE" || value.type === "LAUNCH") {
+    if (value.seat !== 1 && value.seat !== 2) return false;
+    if (value.type === "MOVE" && !isFinite(value.x)) return false;
+  } else if (
+    value.seat !== undefined &&
+    value.seat !== 1 &&
+    value.seat !== 2
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -296,8 +355,20 @@ export function encodeMessage(message: AppMessage): string {
   return `${MESSAGE_PREFIX}${JSON.stringify(message)}`;
 }
 
-export function encodeAction(epoch: number, type: ActionType, x?: number): string {
-  return encodeMessage({ kind: "ACTION", v: MESSAGE_VERSION, epoch, type, x });
+export function encodeAction(
+  epoch: number,
+  type: ActionType,
+  x?: number,
+  seat?: Seat,
+): string {
+  return encodeMessage({
+    kind: "ACTION",
+    v: MESSAGE_VERSION,
+    epoch,
+    type,
+    x,
+    ...(seat !== undefined ? { seat } : {}),
+  });
 }
 
 /** Accept a higher epoch, or the same epoch with a strictly higher revision. */

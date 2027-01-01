@@ -21,6 +21,10 @@
     <button id="guestReady">Guest ready</button>
     <button id="start">Start game</button>
     <button id="restart">Restart</button>
+    <button id="ownerLaunch">Owner launch</button>
+    <button id="guestLaunch">Guest launch</button>
+    <button id="ownerMove">Owner move</button>
+    <button id="guestMove">Guest move</button>
     <button id="stats">Log stats</button>
     <button id="resetStats">Reset stats</button>
   </div>
@@ -116,6 +120,44 @@
       restart() {
         inject("owner", "owner-1", { kind: "ACTION", v: 1, epoch: 1, type: "RESTART" });
       },
+      launchOwner() {
+        inject("owner", "owner-1", {
+          kind: "ACTION",
+          v: 1,
+          epoch: 1,
+          type: "LAUNCH",
+          seat: 1,
+        });
+      },
+      launchGuest() {
+        inject("owner", "guest-2", {
+          kind: "ACTION",
+          v: 1,
+          epoch: 1,
+          type: "LAUNCH",
+          seat: 2,
+        });
+      },
+      moveOwner() {
+        inject("owner", "owner-1", {
+          kind: "ACTION",
+          v: 1,
+          epoch: 1,
+          type: "MOVE",
+          x: 100,
+          seat: 1,
+        });
+      },
+      moveGuest() {
+        inject("owner", "guest-2", {
+          kind: "ACTION",
+          v: 1,
+          epoch: 1,
+          type: "MOVE",
+          x: 300,
+          seat: 2,
+        });
+      },
       snapshot() {
         return JSON.stringify(stats, null, 2);
       },
@@ -125,7 +167,16 @@
           .map((m) => {
             try {
               const p = JSON.parse(m.data.slice(5));
-              return { rev: p.rev, boardRev: p.boardRev, hasBoard: !!p.board, score: p.score, t: m.t };
+              return {
+                rev: p.rev,
+                boardRev: p.boardRev,
+                hasBoard: !!p.board,
+                scores: p.scores,
+                lives: p.lives,
+                paddles: p.paddles,
+                balls: p.balls,
+                t: m.t,
+              };
             } catch {
               return null;
             }
@@ -141,11 +192,11 @@
           return {
             rev: p.rev,
             phase: p.phase,
-            score: p.score,
+            scores: p.scores,
             lives: p.lives,
             level: p.level,
-            paddleX: p.paddleX,
-            ball: p.ball,
+            paddles: p.paddles,
+            balls: p.balls,
             hasBoard: !!p.board,
             boardRev: p.boardRev,
           };
@@ -167,6 +218,10 @@
     document.getElementById("guestReady").onclick = () => window.__harness.readyGuest();
     document.getElementById("start").onclick = () => window.__harness.start();
     document.getElementById("restart").onclick = () => window.__harness.restart();
+    document.getElementById("ownerLaunch").onclick = () => window.__harness.launchOwner();
+    document.getElementById("guestLaunch").onclick = () => window.__harness.launchGuest();
+    document.getElementById("ownerMove").onclick = () => window.__harness.moveOwner();
+    document.getElementById("guestMove").onclick = () => window.__harness.moveGuest();
     document.getElementById("stats").onclick = () => {
       out.textContent = window.__harness.snapshot();
     };
@@ -178,8 +233,8 @@
     };
 
     window.addEventListener("load", () => {
-      boot();
       window.setInterval(boot, 1500);
+      boot();
     });
   </script>
 </body>

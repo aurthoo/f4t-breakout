@@ -51,11 +51,12 @@ Breakout is a React + TypeScript + Vite-based brick breaker arcade game that run
 ### Game Logic
 
 - Pure module: `src/utils/breakout.ts` (no DOM, no audio, no React)
+- Dual world: two paddles (seats 1/2), two balls, shared bricks, per-seat scores/lives. Each ball is deflected only by its owner's paddle; the first player to 0 lives loses; a level-up resets both balls to serve.
 - Constants: canvas 480×640, play area, paddle/ball sizes, brick grid, row colors
-- Types: `GamePhase`, `Brick`, `Particle`, `TrailPoint`, `Paddle`, `Ball`, `BreakoutWorld`, `BreakoutEvent`, `GameResult`, `InputState`
-- Functions: `baseSpeed`, `rowCount`, `medalFor`, `buildBricks`, `createWorld`, `startWorld`, `prepareServe`, `launch`, `nextLevel`, `finishGame`, `step`
-- `step(world, dt, input)` mutates the world and returns `{ events, result }`. `dt` is in 60fps frames (capped at 2.5); events drive sound effects, and `result` carries the game-over payload
-- `Game.tsx` owns the canvas, DPR scaling, rAF loop, pointer/keyboard input, HUD/overlays, and Web Audio
+- Types: `GamePhase`, `Brick`, `Particle`, `TrailPoint`, `Paddle`, `Ball`, `BreakoutWorld`, `BreakoutEvent`, `GameResult`, `InputState`; `GameResult` carries per-seat `scores`/`lives`, `winner` (1 | 2 | "draw"), `medals`, `isRecord`, and `best`
+- Functions: `baseSpeed`, `rowCount`, `medalFor`, `buildBricks`, `createWorld`, `startWorld`, `prepareServe(world, seats?)`, `launch(world, seat)`, `nextLevel`, `finishGame`, `step(world, dt, [InputState, InputState])`
+- `step(world, dt, inputs)` mutates the world and returns `{ events, result }`. `dt` is in 60fps frames (capped at 2.5); events carry the seat/row and drive sound effects, and `result` carries the game-over payload (per-seat scores/lives, winner/draw, medals, record/best)
+- `Game.tsx` owns the canvas, DPR scaling, rAF loop, per-seat prediction/actions (the owner publishes authoritative state; the guest reconciles/predicts), HUD/overlays, and Web Audio
 
 ## Project Structure
 
@@ -66,20 +67,25 @@ f4t-breakout/
 │   ├── App.css               # Layout, canvas, HUD, overlays
 │   ├── main.tsx              # React root
 │   ├── components/
-│   │   └── Game.tsx          # Breakout canvas component (input, loop, HUD, audio)
+│   │   ├── Game.tsx          # Breakout canvas component (input, loop, HUD, audio)
+│   │   └── Lobby.tsx         # Lobby/roster/ready/start UI
 │   ├── store/
 │   │   ├── free4talkStore.ts # Free4Talk participant and room state
 │   │   └── gameStore.ts      # Best score and mute state (persisted)
 │   └── utils/
-│       └── breakout.ts       # Pure game logic, constants, types
+│       ├── breakout.ts       # Pure game logic, constants, types
+│       └── protocol.ts       # Room/state/action wire format + validation
 ├── public/
 │   ├── free4talk.js          # Free4Talk API client
 │   ├── icon.png              # 48×48 app icon
 │   └── favicon.svg
 ├── tests/
 │   ├── breakout.test.ts      # Pure logic tests (Vitest)
+│   ├── protocol.test.ts      # Seat-aware actions/message validation (Vitest)
 │   ├── free4talkStore.test.mjs
 │   └── responsive-layout.test.mjs
+├── e2e/
+│   └── two-client-harness.html  # Mock-parent two-client harness
 ├── vite.config.ts
 ├── eslint.config.js
 ├── tsconfig*.json
@@ -114,15 +120,16 @@ When display mode is `MINIMIZED`, the app must be silent. `App.tsx` stores the m
 
 ### App Shell
 
-- Free4Talk handshake, event store, best-score sync, responsive canvas sizing, footer, and share button stay outside the game logic
-- `App.tsx` owns the Free4Talk client ref and event listeners; `Game.tsx` owns only the game
+- Free4Talk handshake, event store, best-score sync, lobby/roster/ready/start gating, responsive canvas sizing, footer, and share button stay outside the game logic
+- `App.tsx` owns the Free4Talk client ref, event listeners, room/lobby state, and remote-action routing by sender seat; `Game.tsx` owns the game, rendering, and per-seat input/actions
+- Multiplayer: the owner publishes authoritative state with two paddles/balls/scores/lives; the guest predicts its own paddle and reconciles from the published state. MOVE/LAUNCH carry a seat and are validated against the sender's seat before applying (see `src/utils/protocol.ts`).
 
 ## Testing
 
 ### Unit Tests
 
 - `pnpm test` runs the Node test runner for stores/layout and Vitest for the pure Breakout logic
-- Logic tests cover board setup, serve/launch, paddle and brick collisions, scoring, lost lives, game over/best, and level advancement
+- Logic tests cover board setup, serve/launch, per-seat paddle and brick collisions, per-seat scoring with shared bricks, per-ball life loss, win/draw, level-up reset, and seat-aware action/message validation
 
 ### Local Testing
 
@@ -139,10 +146,10 @@ When display mode is `MINIMIZED`, the app must be silent. `App.tsx` stores the m
 - [ ] `free4talk:me` event received with participant ID
 - [ ] `free4talk:participant-list` updated correctly
 - [ ] `free4talk:display-mode` handled (audio mutes when minimized)
-- [ ] START launches the ball; mouse/touch/arrow keys move the paddle
-- [ ] Score increases as bricks break; level increments when the board clears
-- [ ] Dropping the ball costs a life; the third life shows the game-over overlay with medal, score, new-record badge, and best
-- [ ] PLAY AGAIN resets the board; SHARE SCORE copies the score
+- [ ] Both players ready → START; each launches their own ball; mouse/touch/arrow keys move your paddle
+- [ ] Both score/lives panels update as bricks break (shared board); level-up resets both balls when the board clears
+- [ ] Dropping your ball costs your life; 0 lives shows the result with both scores, winner/draw, medals, new-record badge, and best
+- [ ] REMATCH (owner) resets both boards; SHARE SCORE copies both scores
 - [ ] Mute toggles and persists; best persists across reload
 - [ ] No console errors
 

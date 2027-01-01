@@ -304,9 +304,10 @@ export function Lobby({
       )}
 
       <footer className="lobby-footer">
-        <span>Move: mouse / touch / arrow keys</span>
-        <span>Launch: click or SPACE</span>
-        <span className="lobby-version">v1.2.0</span>
+        <span>Move: your paddle (mouse / touch / arrow keys)</span>
+        <span>Launch: your ball — click or SPACE</span>
+        <span>One shared board, two paddles, two balls. Each player launches their own ball.</span>
+        <span className="lobby-version">v1.3.0</span>
       </footer>
     </div>
   );
