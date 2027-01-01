@@ -228,8 +228,14 @@
     document.getElementById("resetStats").onclick = () => window.__harness.reset();
 
     const boot = () => {
-      handshake("owner", { id: "owner-1", role: "OWNER" }, [{ id: "guest-2", role: "GUEST" }]);
-      handshake("guest", { id: "guest-2", role: "GUEST" }, [{ id: "owner-1", role: "OWNER" }]);
+      handshake("owner", { id: "owner-1", role: "OWNER" }, [
+        { id: "owner-1", role: "OWNER" },
+        { id: "guest-2", role: "GUEST" },
+      ]);
+      handshake("guest", { id: "guest-2", role: "GUEST" }, [
+        { id: "owner-1", role: "OWNER" },
+        { id: "guest-2", role: "GUEST" },
+      ]);
     };
 
     window.addEventListener("load", () => {

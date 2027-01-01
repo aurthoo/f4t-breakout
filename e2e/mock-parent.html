@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Breakout two-client harness (mock Free4Talk parent)</title>
+  <style>
+    body { font: 14px system-ui; background: #10202e; color: #fff; margin: 16px; }
+    .frames { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+    iframe { width: 480px; height: 820px; border: 2px solid #456; background: #1d2a44; }
+    .bar { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+    .note { margin: 0 0 8px; color: #9fb3c8; }
+    button { padding: 8px 12px; }
+    pre { background: #08131c; padding: 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Breakout two-client harness (mock Free4Talk parent)</h1>
+  <p class="note">Same-origin mock parent on <code>http://localhost:3456</code> with two app iframes. This is a local e2e harness, not a Free4Talk room.</p>
+  <div class="bar">
+    <button id="ownerReady">Owner ready</button>
+    <button id="guestReady">Guest ready</button>
+    <button id="start">Start game</button>
+    <button id="restart">Restart</button>
+    <button id="ownerLaunch">Owner launch</button>
+    <button id="guestLaunch">Guest launch</button>
+    <button id="ownerMove">Owner move</button>
+    <button id="guestMove">Guest move</button>
+    <button id="stats">Log stats</button>
+    <button id="resetStats">Reset stats</button>
+  </div>
+  <div class="frames">
+    <iframe id="owner" title="owner" src="http://localhost:3456/"></iframe>
+    <iframe id="guest" title="guest" src="http://localhost:3456/"></iframe>
+  </div>
+  <pre id="out">ready</pre>
+  <script>
+    const owner = document.getElementById("owner");
+    const guest = document.getElementById("guest");
+    const out = document.getElementById("out");
+    const stats = { messages: 0, bytes: 0, byKind: {}, log: [], latest: {} };
+
+    const win = (name) => (name === "owner" ? owner.contentWindow : guest.contentWindow);
+
+    function sendTo(name, message) {
+      const w = win(name);
+      if (!w) return;
+      w.postMessage(message, "http://localhost:3456");
+    }
+
+    function kindOf(data) {
+      if (typeof data !== "string") return typeof data;
+      const text = String(data);
+      const start = text.indexOf("{");
+      if (start < 0) return text.slice(0, 24);
+      try {
+        return JSON.parse(text.slice(start)).kind || "unknown";
+      } catch {
+        return "unknown";
+      }
+    }
+
+    function inject(target, from, action) {
+      const toId = target === "owner" ? "owner-1" : "guest-2";
+      sendTo(target, {
+        cmd: "MESSAGE",
+        protocol: "TCP",
+        to: toId,
+        data: "game:" + JSON.stringify(action),
+        from,
+      });
+    }
+
+    function handshake(name, me, remote) {
+      sendTo(name, { cmd: "ME", data: me });
+      sendTo(name, { cmd: "PARTICIPANT_LIST", data: remote });
+      sendTo(name, { cmd: "READY" });
+    }
+
+    window.addEventListener("message", (event) => {
+      if (event.source !== owner.contentWindow && event.source !== guest.contentWindow) return;
+      const data = event.data;
+      if (!data || typeof data !== "object" || data.cmd !== "MESSAGE") return;
+
+      stats.messages += 1;
+      stats.bytes += JSON.stringify(data).length;
+      const kind = kindOf(data.data);
+      stats.byKind[kind] = (stats.byKind[kind] || 0) + 1;
+      stats.latest[kind] = { from: data.from, to: data.to, t: Date.now(), data: String(data.data) };
+      if (stats.log.length < 5000) {
+        stats.log.push({
+          from: data.from,
+          to: data.to,
+          protocol: data.protocol,
+          kind,
+          bytes: JSON.stringify(data).length,
+          t: Date.now(),
+          data: String(data.data),
+        });
+      }
+
+      const other = event.source === owner.contentWindow ? "guest" : "owner";
+      const fromId = event.source === owner.contentWindow ? "owner-1" : "guest-2";
+      sendTo(other, { ...data, from: fromId });
+    });
+
+    window.__harness = {
+      stats,
+      log: stats.log,
+      inject,
+      handshake,
+      readyOwner() {
+        inject("owner", "owner-1", { kind: "ACTION", v: 1, epoch: 1, type: "READY" });
+      },
+      readyGuest() {
+        inject("owner", "guest-2", { kind: "ACTION", v: 1, epoch: 1, type: "READY" });
+      },
+      start() {
+        inject("owner", "owner-1", { kind: "ACTION", v: 1, epoch: 1, type: "START" });
+      },
+      restart() {
+        inject("owner", "owner-1", { kind: "ACTION", v: 1, epoch: 1, type: "RESTART" });
+      },
+      launchOwner() {
+        inject("owner", "owner-1", {
+          kind: "ACTION",
+          v: 1,
+          epoch: 1,
+          type: "LAUNCH",
+          seat: 1,
+        });
+      },
+      launchGuest() {
+        inject("owner", "guest-2", {
+          kind: "ACTION",
+          v: 1,
+          epoch: 1,
+          type: "LAUNCH",
+          seat: 2,
+        });
+      },
+      moveOwner() {
+        inject("owner", "owner-1", {
+          kind: "ACTION",
+          v: 1,
+          epoch: 1,
+          type: "MOVE",
+          x: 100,
+          seat: 1,
+        });
+      },
+      moveGuest() {
+        inject("owner", "guest-2", {
+          kind: "ACTION",
+          v: 1,
+          epoch: 1,
+          type: "MOVE",
+          x: 300,
+          seat: 2,
+        });
+      },
+      snapshot() {
+        return JSON.stringify(stats, null, 2);
+      },
+      boardStates() {
+        return stats.log
+          .filter((m) => m.kind === "STATE")
+          .map((m) => {
+            try {
+              const p = JSON.parse(m.data.slice(5));
+              return {
+                rev: p.rev,
+                boardRev: p.boardRev,
+                hasBoard: !!p.board,
+                scores: p.scores,
+                lives: p.lives,
+                paddles: p.paddles,
+                balls: p.balls,
+                t: m.t,
+              };
+            } catch {
+              return null;
+            }
+          })
+          .filter((x) => x && x.hasBoard)
+          .slice(-5);
+      },
+      latest(kind) {
+        const m = stats.latest[kind];
+        if (!m) return null;
+        try {
+          const p = JSON.parse(m.data.slice(5));
+          return {
+            rev: p.rev,
+            phase: p.phase,
+            scores: p.scores,
+            lives: p.lives,
+            level: p.level,
+            paddles: p.paddles,
+            balls: p.balls,
+            hasBoard: !!p.board,
+            boardRev: p.boardRev,
+          };
+        } catch {
+          return null;
+        }
+      },
+      reset() {
+        stats.messages = 0;
+        stats.bytes = 0;
+        stats.byKind = {};
+        stats.log = [];
+        stats.latest = {};
+        out.textContent = "stats reset";
+      },
+    };
+
+    document.getElementById("ownerReady").onclick = () => window.__harness.readyOwner();
+    document.getElementById("guestReady").onclick = () => window.__harness.readyGuest();
+    document.getElementById("start").onclick = () => window.__harness.start();
+    document.getElementById("restart").onclick = () => window.__harness.restart();
+    document.getElementById("ownerLaunch").onclick = () => window.__harness.launchOwner();
+    document.getElementById("guestLaunch").onclick = () => window.__harness.launchGuest();
+    document.getElementById("ownerMove").onclick = () => window.__harness.moveOwner();
+    document.getElementById("guestMove").onclick = () => window.__harness.moveGuest();
+    document.getElementById("stats").onclick = () => {
+      out.textContent = window.__harness.snapshot();
+    };
+    document.getElementById("resetStats").onclick = () => window.__harness.reset();
+
+    const boot = () => {
+      handshake("owner", { id: "owner-1", role: "OWNER" }, [
+        { id: "owner-1", role: "OWNER" },
+        { id: "guest-2", role: "GUEST" },
+      ]);
+      handshake("guest", { id: "guest-2", role: "GUEST" }, [
+        { id: "owner-1", role: "OWNER" },
+        { id: "guest-2", role: "GUEST" },
+      ]);
+    };
+
+    window.addEventListener("load", () => {
+      window.setInterval(boot, 1500);
+      boot();
+    });
+  </script>
+</body>
+</html>
