@@ -19,9 +19,14 @@ function PlayerCard({
   onToggleReady,
 }: PlayerCardProps) {
   return (
-    <section className={`player-card${you ? " is-you" : ""}`} aria-label={`Seat ${player.seat ?? "-"}`}>
+    <section
+      className={`player-card${you ? " is-you" : ""}`}
+      aria-label={`Seat ${player.seat ?? "-"}`}
+    >
       <header className="player-head">
-        <span className={`role-badge${player.role === "OWNER" ? " owner" : ""}`}>
+        <span
+          className={`role-badge${player.role === "OWNER" ? " owner" : ""}`}
+        >
           {roleLabel}
         </span>
         <span className={`ready-pill${player.ready ? " ready" : ""}`}>
@@ -31,7 +36,9 @@ function PlayerCard({
 
       <div className="player-id">
         <span className="avatar" aria-hidden="true">
-          <span className="avatar-fallback">{shortId(player.id).slice(0, 2).toUpperCase()}</span>
+          <span className="avatar-fallback">
+            {shortId(player.id).slice(0, 2).toUpperCase()}
+          </span>
           <iframe
             src={profileUrl("avatar", player.id)}
             title={`${shortId(player.id)} avatar`}
@@ -120,13 +127,13 @@ export function Lobby({
   return (
     <div className="lobby">
       <header className="lobby-head">
-        <div>
+        {/* <div>
           <p className="eyebrow">Free4Talk · multiplayer</p>
           <h1 className="lobby-title">Breakout</h1>
           <p className="lobby-tag">
             One shared board, two paddles. Ready up, then the host starts.
           </p>
-        </div>
+        </div> */}
         <div className="best-chip" aria-label={`Best score ${best}`}>
           <small>BEST</small>
           <strong>{best > 0 ? best : "—"}</strong>
@@ -135,13 +142,16 @@ export function Lobby({
 
       {roster.hostMissing && (
         <p className="banner banner-warn" role="alert">
-          The host left the room. Ask them to reopen the app — a new host starts a
-          fresh lobby.
+          The host left the room. Ask them to reopen the app — a new host starts
+          a fresh lobby.
         </p>
       )}
 
       <p className="lobby-status" role="status">
-        <span className={`status-dot${canStart ? " live" : ""}`} aria-hidden="true" />
+        <span
+          className={`status-dot${canStart ? " live" : ""}`}
+          aria-hidden="true"
+        />
         {status}
       </p>
 
@@ -192,7 +202,9 @@ export function Lobby({
                   </span>
                   <span className="names">
                     <span className="name-frame empty">
-                      {roster.hostMissing ? "The host left the room" : "Waiting for the host…"}
+                      {roster.hostMissing
+                        ? "The host left the room"
+                        : "Waiting for the host…"}
                     </span>
                   </span>
                 </div>
@@ -230,7 +242,9 @@ export function Lobby({
                     +
                   </span>
                   <span className="names">
-                    <span className="name-frame empty">Waiting for a player to join…</span>
+                    <span className="name-frame empty">
+                      Waiting for a player to join…
+                    </span>
                   </span>
                 </div>
                 <span className="card-hint">
@@ -281,10 +295,13 @@ export function Lobby({
             Waiting for the host to start…
           </p>
         )}
-
       </div>
 
-      {startReason && <p id="start-reason" className="start-reason">{startReason}</p>}
+      {startReason && (
+        <p id="start-reason" className="start-reason">
+          {startReason}
+        </p>
+      )}
 
       <footer className="lobby-footer">
         <span>Move: mouse / touch / arrow keys</span>
